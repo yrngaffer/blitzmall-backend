@@ -12,7 +12,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pi
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { CLOUD_API_URL, getDefaultApiUrl } from './apiUrl';
+import { CLOUD_API_URL, getDefaultApiUrl, localServerApiUrl } from './apiUrl';
 
 const API_URL = getDefaultApiUrl();
 // "Local Server (Development)" only works while `node server.js` runs on this
@@ -2188,8 +2188,8 @@ const loadStockTransfers = async () => {
               }}
             >
               <option value="https://blitzmall-backend.onrender.com/api">Cloud (Live Online Database)</option>
-              {!window.Capacitor?.isNativePlatform?.() && (
-                <option value={`http://${window.location.hostname || 'localhost'}:5000/api`}>Local Server (Development)</option>
+              {localServerApiUrl() && (
+                <option value={localServerApiUrl()}>Local Server (Development)</option>
               )}
             </select>
           </div>
