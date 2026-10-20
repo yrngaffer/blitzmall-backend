@@ -72,7 +72,7 @@ module.exports = function register(app) {
         requestedBy: staff ? `staff:${staff.username}` : `customer:${customerPhone}`
       }, { reference: cleanDraft ? 'BlitzPOS' : 'BlitzMall' });
       if (!result.ok) return res.status(result.status).json({ success: false, error: result.error });
-      return res.json({ success: true, checkoutRequestId: result.checkoutRequestId, amount: result.amount, message: result.message });
+      return res.json({ success: true, simulated: !!result.simulated, checkoutRequestId: result.checkoutRequestId, amount: result.amount, message: result.message });
     } catch (err) { console.error('STK Push error:', err); res.status(500).json({ success: false, error: 'Failed to initiate M-Pesa payment' }); }
   });
 
@@ -94,7 +94,7 @@ module.exports = function register(app) {
         purpose: 'wallet_topup', walletPhone: phone, requestedBy: `customer:${phone}`
       }, { reference: 'BlitzWallet' });
       if (!result.ok) return res.status(result.status).json({ success: false, error: result.error });
-      res.json({ success: true, checkoutRequestId: result.checkoutRequestId, amount: result.amount, message: result.message });
+      res.json({ success: true, simulated: !!result.simulated, checkoutRequestId: result.checkoutRequestId, amount: result.amount, message: result.message });
     } catch (e) { console.error('Wallet top-up failed:', e); res.status(500).json({ success: false, error: 'Could not start the top-up' }); }
   });
 
@@ -141,7 +141,7 @@ module.exports = function register(app) {
       if (req_.status === 'pending') {
         try {
           const r = await verifyMpesaRequest(req_.checkoutRequestId);
-          return res.json({ status: r.status, resultDesc: r.resultDesc || '' });
+          return res.json({ status: r.status, resultDesc: r.resultDesc || '', simulated: !!req_.mock });
         } catch (e) {
           console.error('Auto-query Safaricom error:', e.message);
         }
@@ -150,7 +150,7 @@ module.exports = function register(app) {
       // confirm point set it), make sure the sale + notification happened — the
       // atomic claims inside make these no-ops if they already did.
       if (req_.status === 'confirmed') { await finalizePosSale(req_.checkoutRequestId); await notifyPaymentConfirmed(req_); }
-      res.json({ status: req_.status, resultDesc: req_.resultDesc || '' });
+      res.json({ status: req_.status, resultDesc: req_.resultDesc || '', simulated: !!req_.mock });
     } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); }
   });
 

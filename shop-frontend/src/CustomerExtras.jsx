@@ -80,7 +80,7 @@ export function WalletTopUp({ api, phone, onDone, showToast }) {
       const r = await api.custFetch(`${api.API_URL}/wallet/topup`, { method: 'POST', body: JSON.stringify({ amount: amt, phone: payPhone }) });
       const d = await r.json().catch(() => ({}));
       if (!d.success) { setState('failed'); setMessage(d.error || t('Could not start the top-up')); return; }
-      setState('waiting'); setMessage(t('Check your phone and enter your M-Pesa PIN.'));
+      setState('waiting'); setMessage(d.simulated ? '🧪 Test server: M-Pesa is simulated — no prompt is sent, the wallet is credited in 3 seconds.' : t('Check your phone and enter your M-Pesa PIN.'));
       let tries = 0;
       clearInterval(pollRef.current);
       pollRef.current = setInterval(async () => {
@@ -89,7 +89,7 @@ export function WalletTopUp({ api, phone, onDone, showToast }) {
           const s = await (await fetch(`${api.API_URL}/mpesa/status/${d.checkoutRequestId}`)).json();
           if (s.status === 'confirmed') {
             clearInterval(pollRef.current);
-            setState('done'); setMessage(`✅ KES ${amt} ${t('added to your wallet')}`);
+            setState('done'); setMessage(`${s.simulated ? '🧪 (simulated, no money moved) ' : '✅ '}KES ${amt} ${t('added to your wallet')}`);
             if (showToast) showToast(`💰 KES ${amt} ${t('added to your wallet')}`);
             if (onDone) onDone();
           } else if (s.status === 'failed') {

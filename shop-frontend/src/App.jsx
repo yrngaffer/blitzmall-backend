@@ -608,6 +608,8 @@ function App() {
   const [stkCheckoutId, setStkCheckoutId] = useState(null);
   const [stkStatus, setStkStatus] = useState('idle'); // idle | waiting | confirmed | failed
   const [stkError, setStkError] = useState('');
+  // True on the local test server, whose M-Pesa is simulated (no prompt is sent).
+  const [stkSimulated, setStkSimulated] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [reviewMsg, setReviewMsg] = useState('');
   const [reviewSent, setReviewSent] = useState(false);
@@ -868,6 +870,7 @@ function App() {
         if (d.status === 'confirmed') {
           stopped = true;
           setStkStatus('confirmed');
+          if (d.simulated) showToast('🧪 Simulated M-Pesa payment (test server) — no prompt was sent and no money moved.');
           setCart([]); setScreen('confirmation');
         } else if (d.status === 'failed') {
           stopped = true;
@@ -2112,6 +2115,7 @@ function App() {
           // Trigger STK push
           setStkStatus('waiting');
           setStkError('');
+          setStkSimulated(false);
           try {
             const stkRes = await custFetch(API_URL + '/mpesa/stk-push', {
               method: 'POST',
@@ -2124,6 +2128,7 @@ function App() {
             });
             const stkData = await stkRes.json();
             if (stkData.success) {
+              setStkSimulated(!!stkData.simulated);
               setStkCheckoutId(stkData.checkoutRequestId);
             } else {
               setStkStatus('failed');
@@ -3065,10 +3070,17 @@ function App() {
             <div className="futuristic-modal-card" style={{ textAlign: 'center', padding: '30px' }}>
               <div className="spinner" style={{ margin: '0 auto 20px auto', width: '50px', height: '50px', borderRadius: '50%', border: '4px solid rgba(255,255,255,0.1)', borderTopColor: 'var(--gold)', animation: 'spin 1s linear infinite' }}></div>
               <h3 style={{ fontFamily: 'Unbounded, sans-serif', color: 'var(--gold)' }}>{t('Waiting for Payment')}</h3>
-              <p className="muted" style={{ fontSize: '0.9rem', margin: '12px 0' }}>
-                We have sent an M-Pesa STK push prompt to your phone number <b>{customer?.phone || customer?.customerId}</b>.<br />
-                Please enter your M-Pesa PIN to authorize the payment of <b>KES {finalTotal}</b>.
-              </p>
+              {stkSimulated ? (
+                <p className="muted" style={{ fontSize: '0.9rem', margin: '12px 0' }}>
+                  🧪 <b>Test server:</b> M-Pesa is simulated, so no prompt is sent to <b>{customer?.phone || customer?.customerId}</b>.<br />
+                  This order will be marked paid (KES {finalTotal}) in a few seconds without any money moving.
+                </p>
+              ) : (
+                <p className="muted" style={{ fontSize: '0.9rem', margin: '12px 0' }}>
+                  We have sent an M-Pesa STK push prompt to your phone number <b>{customer?.phone || customer?.customerId}</b>.<br />
+                  Please enter your M-Pesa PIN to authorize the payment of <b>KES {finalTotal}</b>.
+                </p>
+              )}
               <small style={{ color: 'var(--muted)', display: 'block', marginBottom: '20px' }}>
                 Checking status automatically...
               </small>

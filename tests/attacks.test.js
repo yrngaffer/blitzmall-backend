@@ -221,6 +221,23 @@ describe('M-Pesa can no longer be faked', () => {
       delete process.env.MPESA_MOCK_ENABLED;
     }
   });
+
+  it('a simulated payment says so, so nobody mistakes it for a real PIN entry', async () => {
+    process.env.MPESA_MOCK_ENABLED = 'true';
+    try {
+      const phone = freshPhone();
+      const pid = await createProduct({ name: 'ATK-Sim', price: 300 });
+      const placed = await placeOrder(phone, [{ _id: pid, quantity: 1 }]);
+      const r = await request(app).post('/api/mpesa/stk-push').set(bearer(await customerToken(request, app, phone)))
+        .send({ phone, orderId: placed.body.orderId });
+      expect(r.body.success).toBe(true);
+      expect(r.body.simulated).toBe(true);
+      const s = await request(app).get('/api/mpesa/status/' + r.body.checkoutRequestId);
+      expect(s.body.simulated).toBe(true);
+    } finally {
+      delete process.env.MPESA_MOCK_ENABLED;
+    }
+  });
 });
 
 describe('Checkout charges what the shop shows', () => {

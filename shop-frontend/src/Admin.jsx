@@ -434,6 +434,9 @@ function Admin({ onExit }) {
   const [receipt, setReceipt] = useState(null);
   const [stkCheckoutId, setStkCheckoutId] = useState(null);
   const [stkStatus, setStkStatus] = useState('idle'); // idle | waiting | confirmed | failed
+  // The local test server fakes M-Pesa: no prompt reaches the phone and the sale
+  // is marked paid after 3 s. Say so, rather than "waiting for the customer's PIN".
+  const [stkSimulated, setStkSimulated] = useState(false);
   const [stkError, setStkError] = useState('');
   const [cameraScan, setCameraScan] = useState(false);
   const cameraScanRef = useRef(false);
@@ -1750,11 +1753,11 @@ const loadStockTransfers = async () => {
       if (!custPhone) { alert('Enter customer phone number to send M-Pesa prompt.'); return; }
       try {
         window._pendingSaleCart = [...saleCart];
-        setStkStatus('waiting'); setStkError('');
+        setStkStatus('waiting'); setStkError(''); setStkSimulated(false);
         const saleDraft = { items: saleCart, staff: cashier, customerPhone: custPhone, branchId: activeBranchId || null };
         const r = await authPost(API_URL + '/mpesa/stk-push', { phone: custPhone, amount: saleTotal, saleDraft });
         const d = await r.json();
-        if (d.success) { setStkCheckoutId(d.checkoutRequestId); }
+        if (d.success) { setStkSimulated(!!d.simulated); setStkCheckoutId(d.checkoutRequestId); }
         else { setStkStatus('failed'); setStkError(d.error + (d.details ? ': ' + d.details : '')); }
       } catch (e) { setStkStatus('failed'); setStkError('Network error sending M-Pesa request'); }
       return;
@@ -2538,8 +2541,8 @@ ${div}
                 {payMethod === "mpesa" && (
                   <div className="pos-cash">
                     <label>Customer phone *<input type="tel" value={custPhone} onChange={e => setCustPhone(e.target.value)} placeholder="07xx xxx xxx" /></label>
-                    {stkStatus === "waiting" && <div className="stk-waiting">📱 STK Push sent! Waiting for customer to enter PIN...<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)",textDecoration:"underline"}}>Cancel</button></div>}
-                    {stkStatus === "confirmed" && <div className="stk-ok">✅ Payment confirmed!</div>}
+                    {stkStatus === "waiting" && <div className="stk-waiting">{stkSimulated ? "🧪 TEST SERVER — M-Pesa is simulated: no prompt is sent to the phone, the sale is marked paid in 3 seconds." : "📱 STK Push sent! Waiting for customer to enter PIN..."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)",textDecoration:"underline"}}>Cancel</button></div>}
+                    {stkStatus === "confirmed" && <div className="stk-ok">{stkSimulated ? "🧪 Simulated payment recorded — no money moved (test server)" : "✅ Payment confirmed!"}</div>}
                     {stkStatus === "failed" && <div className="stk-fail">❌ {stkError || "Payment failed. Try again."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)"}}>Retry</button></div>}
                   </div>
                 )}
