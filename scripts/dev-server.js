@@ -133,13 +133,24 @@ async function prepareDevDatabase() {
   }
 }
 
+// This folder's .env, or — in a git worktree, which has none — the main
+// checkout's, so every copy of the project finds the same M-Pesa keys.
+function readDotenv() {
+  const candidates = [path.join(ROOT, '.env')];
+  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' });
+  if (git.status === 0 && git.stdout.trim()) candidates.push(path.join(path.dirname(git.stdout.trim()), '.env'));
+  for (const file of candidates) {
+    try { return require('dotenv').parse(fs.readFileSync(file)); } catch (e) { /* try the next */ }
+  }
+  return {};
+}
+
 // How the local server takes M-Pesa payments. Returns the env to apply and a
 // one-line description for the banner.
 function mpesaSetup() {
   const simulated = (why) => ({ env: { MPESA_MOCK_ENABLED: 'true', MPESA_ENV: 'sandbox' }, label: `M-Pesa simulated (${why})` });
   if (args.has('--simulate-mpesa')) return simulated('--simulate-mpesa');
-  let dotenv = {};
-  try { dotenv = require('dotenv').parse(fs.readFileSync(path.join(ROOT, '.env'))); } catch (e) { /* no .env */ }
+  const dotenv = readDotenv();
   const keys = ['MPESA_CONSUMER_KEY', 'MPESA_CONSUMER_SECRET', 'MPESA_SHORTCODE', 'MPESA_PASSKEY'];
   if (!keys.every(k => dotenv[k] && !dotenv[k].startsWith('your_'))) return simulated('no M-Pesa keys in .env');
   if ((dotenv.MPESA_ENV || 'sandbox') !== 'sandbox') {
