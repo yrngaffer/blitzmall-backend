@@ -12,10 +12,14 @@
 //     the dev database and copies again; `--no-seed` skips the copy.
 //   * Its own JWT / MFA secrets (generated once into .dev/, git-ignored), so a
 //     dev token can never sign anyone into the live shop and vice versa.
-//   * M-Pesa is simulated (payments confirm after 3 s), and SMS, real push,
-//     and KRA eTIMS submission are switched off, so nothing reaches real
-//     phones or KRA. Optional keys in .env (Google image finder, Ollama) are
-//     still used.
+//   * M-Pesa uses Safaricom's SANDBOX when .env has sandbox keys: a real
+//     prompt reaches the phone but no real money moves. With live (production)
+//     keys or none at all it is simulated instead (marked paid after 3 s, no
+//     prompt) — live keys would take real money into a test database.
+//     `--simulate-mpesa` forces the simulation.
+//   * SMS, real push and KRA eTIMS submission are switched off, so nothing
+//     else reaches real phones or KRA. Optional keys in .env (Google image
+//     finder, Ollama) are still used.
 //
 // Open HQ / the shop, pick "Local Server (Development)" on the login screen,
 // and create the dev owner account on first sign-in.
@@ -129,10 +133,33 @@ async function prepareDevDatabase() {
   }
 }
 
+// How the local server takes M-Pesa payments. Returns the env to apply and a
+// one-line description for the banner.
+function mpesaSetup() {
+  const simulated = (why) => ({ env: { MPESA_MOCK_ENABLED: 'true', MPESA_ENV: 'sandbox' }, label: `M-Pesa simulated (${why})` });
+  if (args.has('--simulate-mpesa')) return simulated('--simulate-mpesa');
+  let dotenv = {};
+  try { dotenv = require('dotenv').parse(fs.readFileSync(path.join(ROOT, '.env'))); } catch (e) { /* no .env */ }
+  const keys = ['MPESA_CONSUMER_KEY', 'MPESA_CONSUMER_SECRET', 'MPESA_SHORTCODE', 'MPESA_PASSKEY'];
+  if (!keys.every(k => dotenv[k] && !dotenv[k].startsWith('your_'))) return simulated('no M-Pesa keys in .env');
+  if ((dotenv.MPESA_ENV || 'sandbox') !== 'sandbox') {
+    console.warn('⚠️ .env has LIVE M-Pesa keys — the local server simulates M-Pesa so no real money lands in the test database.');
+    return simulated('.env keys are live, not sandbox');
+  }
+  const env = { MPESA_MOCK_ENABLED: 'false', MPESA_ENV: 'sandbox' };
+  for (const k of keys) env[k] = dotenv[k];
+  // Safaricom insists on a public https callback; this machine has none, so the
+  // result comes from the server asking Safaricom (STK query) while the till
+  // waits. example.com is reserved, so no one receives the callback.
+  env.CALLBACK_URL = 'https://example.com/blitzmall-dev-mpesa-callback';
+  return { env, label: 'M-Pesa SANDBOX — real prompt on the phone, no real money' };
+}
+
 async function main() {
   ensureDependencies();
   const secrets = devSecrets();
   await prepareDevDatabase();
+  const mpesa = mpesaSetup();
 
   // Everything set here wins over .env (dotenv never overrides a set
   // variable, even an empty one), so live credentials in .env stay unused.
@@ -147,16 +174,16 @@ async function main() {
     JWT_SECRET: secrets.JWT_SECRET,
     MFA_ENCRYPTION_KEY: secrets.MFA_ENCRYPTION_KEY,
     MPESA_CALLBACK_SECRET: '',
-    MPESA_MOCK_ENABLED: 'true',
-    MPESA_ENV: 'sandbox',
     CALLBACK_URL: '',
+    ...mpesa.env,
     AT_USERNAME: '', AT_API_KEY: '', AT_SENDER_ID: '', AT_SANDBOX: '',
     FCM_SERVICE_ACCOUNT_JSON: '',
     ETIMS_VSCU_URL: '', ETIMS_VSCU_KEY: '',
     DEV_SERVER: '1',
   };
 
-  console.log(`\n🧪 BlitzMall LOCAL DEV server → http://localhost:${PORT}  (database: ${DB_NAME}, M-Pesa simulated, no SMS/push)`);
+  console.log(`\n🧪 BlitzMall LOCAL DEV server → http://localhost:${PORT}  (database: ${DB_NAME}, no SMS/push)`);
+  console.log(`   💳 ${mpesa.label}`);
   console.log('   In the app: login screen → Server Connection → "Local Server (Development)". Ctrl+C to stop.\n');
   const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], { cwd: ROOT, env, stdio: 'inherit' });
   const stop = () => child.kill('SIGINT');

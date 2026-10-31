@@ -1,5 +1,6 @@
 @echo off
-REM Starts the BlitzMall local development server (test database, simulated M-Pesa).
+REM Starts the BlitzMall local development server (test database; M-Pesa prompts
+REM come from Safaricom's sandbox when .env has sandbox keys - no real money).
 REM Then pick "Local Server (Development)" on the app's login screen.
 REM Missing backend packages are installed automatically on first run.
 cd /d "%~dp0"
