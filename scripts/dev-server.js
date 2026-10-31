@@ -148,7 +148,7 @@ function readDotenv() {
 // How the local server takes M-Pesa payments. Returns the env to apply and a
 // one-line description for the banner.
 function mpesaSetup() {
-  const simulated = (why) => ({ env: { MPESA_MOCK_ENABLED: 'true', MPESA_ENV: 'sandbox' }, label: `M-Pesa simulated (${why})` });
+  const simulated = (why) => ({ env: { MPESA_MOCK_ENABLED: 'true', MPESA_ENV: 'sandbox', MPESA_TILL_NUMBER: '' }, label: `M-Pesa simulated (${why})` });
   if (args.has('--simulate-mpesa')) return simulated('--simulate-mpesa');
   const dotenv = readDotenv();
   const keys = ['MPESA_CONSUMER_KEY', 'MPESA_CONSUMER_SECRET', 'MPESA_SHORTCODE', 'MPESA_PASSKEY'];
@@ -157,7 +157,8 @@ function mpesaSetup() {
     console.warn('⚠️ .env has LIVE M-Pesa keys — the local server simulates M-Pesa so no real money lands in the test database.');
     return simulated('.env keys are live, not sandbox');
   }
-  const env = { MPESA_MOCK_ENABLED: 'false', MPESA_ENV: 'sandbox' };
+  // The sandbox shortcode is a PayBill, so a live till number must not ride along.
+  const env = { MPESA_MOCK_ENABLED: 'false', MPESA_ENV: 'sandbox', MPESA_TILL_NUMBER: '' };
   for (const k of keys) env[k] = dotenv[k];
   // Safaricom insists on a public https callback; this machine has none, so the
   // result comes from the server asking Safaricom (STK query) while the till

@@ -23,6 +23,9 @@ services:
         sync: false
       - key: MPESA_PASSKEY
         sync: false
+      # Buy Goods till number (MPESA_SHORTCODE is then its store number); empty = PayBill
+      - key: MPESA_TILL_NUMBER
+        sync: false
       - key: MPESA_MOCK_ENABLED
         sync: false
       - key: CALLBACK_URL

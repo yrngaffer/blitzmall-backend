@@ -42,6 +42,7 @@ Online shop + POS + admin dashboard for Blitz Mall (Matunda, Kakamega).
 | `AT_USERNAME`, `AT_API_KEY`, `AT_SENDER_ID` | Optional. Africa's Talking SMS, only for an SMS copy of the owner's closing report (customers sign in with phone + PIN, no SMS) |
 | `MFA_ENCRYPTION_KEY` | 32+ random characters. Encrypts staff authenticator secrets — set once, before anyone turns on two-step sign-in, and never change it |
 | `MPESA_*`, `CALLBACK_URL` | Daraja credentials and callback URL |
+| `MPESA_TILL_NUMBER` | Buy Goods till only: the till customers pay. `MPESA_SHORTCODE` is then the till's store (head office) number. Empty = PayBill |
 | `MPESA_CALLBACK_SECRET` | Optional. The server adds `?secret=` to the callback URL it gives Safaricom and drops callbacks without it; when unset the secret is derived from `JWT_SECRET` |
 | `MPESA_MOCK_ENABLED` | Development only — auto-confirms every payment. Never `true` in production |
 | `FCM_SERVICE_ACCOUNT_JSON` | Firebase service account (raw or base64) for real device push |
