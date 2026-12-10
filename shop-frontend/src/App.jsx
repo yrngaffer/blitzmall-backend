@@ -610,6 +610,12 @@ function App() {
   const [stkError, setStkError] = useState('');
   // True on the local test server, whose M-Pesa is simulated (no prompt is sent).
   const [stkSimulated, setStkSimulated] = useState(false);
+  // The order the M-Pesa prompt was for, so a till payment made by hand can be
+  // put on it with its M-Pesa code instead.
+  const [stkOrderId, setStkOrderId] = useState(null);
+  const [tillCode, setTillCode] = useState('');
+  const [tillCodeMsg, setTillCodeMsg] = useState('');
+  const [tillCodeBusy, setTillCodeBusy] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [reviewMsg, setReviewMsg] = useState('');
   const [reviewSent, setReviewSent] = useState(false);
@@ -2116,6 +2122,7 @@ function App() {
           setStkStatus('waiting');
           setStkError('');
           setStkSimulated(false);
+          setStkOrderId(d.orderId); setTillCode(''); setTillCodeMsg('');
           try {
             const stkRes = await custFetch(API_URL + '/mpesa/stk-push', {
               method: 'POST',
@@ -2181,6 +2188,22 @@ function App() {
     }
   };
 
+
+  const claimTillCode = async () => {
+    const code = tillCode.trim();
+    if (!code || !stkOrderId || tillCodeBusy) return;
+    setTillCodeBusy(true); setTillCodeMsg('');
+    try {
+      const r = await custFetch(API_URL + '/mpesa/claim-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId: stkOrderId, code }) });
+      const d = await r.json();
+      if (d.success) {
+        showToast(`✅ KES ${d.amount} received — thank you!`);
+        setStkStatus('confirmed'); setStkError(''); setStkOrderId(null); setTillCode('');
+        setCart([]); setScreen('confirmation');
+      } else setTillCodeMsg(d.error || 'That code did not work.');
+    } catch (e) { setTillCodeMsg('No connection — try again.'); }
+    finally { setTillCodeBusy(false); }
+  };
 
   const onUpload = (e) => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader();
     rd.onloadend = () => saveProfile({ ...(profile || {}), photo: rd.result }); rd.readAsDataURL(f); };
@@ -3098,6 +3121,18 @@ function App() {
               <p className="muted" style={{ fontSize: '0.9rem', margin: '12px 0' }}>
                 {stkError || 'The M-Pesa payment could not be completed. Please try again.'}
               </p>
+              {shopInfo?.tillNumber && stkOrderId && (
+                <div style={{ textAlign: 'left', margin: '0 0 16px', padding: '12px', borderRadius: 12, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                  <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 8px' }}>
+                    {t('No prompt? Pay by hand:')} M-PESA → Lipa na M-PESA → Buy Goods → <b>{shopInfo.tillNumber}</b>, KES <b>{finalTotal}</b>. {t('Then enter the code from your M-Pesa SMS:')}
+                  </p>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input value={tillCode} onChange={e => setTillCode(e.target.value.toUpperCase())} placeholder="e.g. TKL8XY12AB" maxLength={12} autoCapitalize="characters" style={{ flex: 1, minWidth: 0 }} />
+                    <button className="btn-neon" onClick={claimTillCode} disabled={tillCodeBusy || tillCode.trim().length < 8}>{tillCodeBusy ? '…' : t('Confirm')}</button>
+                  </div>
+                  {tillCodeMsg && <p style={{ color: 'var(--orange, #ff7a1a)', fontSize: '0.8rem', margin: '8px 0 0' }}>{tillCodeMsg}</p>}
+                </div>
+              )}
               <button className="btn-ghost" onClick={() => { setStkStatus('idle'); setStkError(''); }}>
                 Try again
               </button>

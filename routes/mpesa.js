@@ -1,10 +1,10 @@
 // M-Pesa STK push, Safaricom callbacks and payment status.
 const { ObjectId } = require('mongodb');
-const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, customerFromRequest, staffFromRequest } = require('../lib/auth');
+const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, customerFromRequest, requirePermission, staffFromRequest } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { mpesaPushLimiter, mpesaStatusLimiter } = require('../lib/limiters');
-const { finalizePosSale, mpesaCallbackSecret, requestStkPush, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
-const { notifyPaymentConfirmed } = require('../lib/notifications');
+const { MPESA_C2B_SHORTCODE, c2bSecret, claimTillPayment, creditOrderPayment, finalizePosSale, mpesaCallbackSecret, recordTillPayment, registerC2bUrls, releaseTillPayment, requestStkPush, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
+const { notifyPaymentConfirmed, sendPushToPhone } = require('../lib/notifications');
 const { cleanPosItems, saleTotals } = require('../lib/orders');
 const { cleanPhone, safeEqual } = require('../lib/util');
 
@@ -152,6 +152,76 @@ module.exports = function register(app) {
       if (req_.status === 'confirmed') { await finalizePosSale(req_.checkoutRequestId); await notifyPaymentConfirmed(req_); }
       res.json({ status: req_.status, resultDesc: req_.resultDesc || '', simulated: !!req_.mock });
     } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); }
+  });
+
+  // ===== Till payments made by hand (C2B) =====
+  // Safaricom calls these for every payment into the till once the owner has
+  // registered them (HQ → Till payments → Connect). Validation accepts all;
+  // confirmation stores the payment for a sale or order to claim.
+  app.post('/api/payments/c2b/:secret/validate', (req, res) => res.json({ ResultCode: 0, ResultDesc: 'Accepted' }));
+  app.post('/api/payments/c2b/:secret/confirm', async (req, res) => {
+    const ack = () => res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+    try {
+      if (!safeEqual(req.params.secret, c2bSecret())) { console.warn('⚠️ Till payment report rejected: bad secret'); return ack(); }
+      const doc = await recordTillPayment(req.body);
+      if (doc) console.log('💰 Till payment:', doc._id, 'KES', doc.amount, doc.firstName);
+      ack();
+    } catch (err) { console.error('Till payment report error:', err); ack(); }
+  });
+
+  // Recent till payments for the cashier to match to a sale.
+  app.get('/api/admin/till-payments', authenticate, requirePermission('sales'), async (req, res) => {
+    try {
+      const filter = { receivedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } };
+      if (req.query.all !== '1') filter.claimed = false;
+      const rows = await col.db.collection('mpesa_c2b').find(filter).sort({ receivedAt: -1 }).limit(40).toArray();
+      res.json({ shortCode: MPESA_C2B_SHORTCODE || null, payments: rows.map(r => ({ code: r._id, amount: r.amount, firstName: r.firstName, receivedAt: r.receivedAt, claimed: !!r.claimed, claimedFor: r.claimedFor || null })) });
+    } catch (e) { console.error('Till payments list failed:', e); res.status(500).json({ error: 'Failed to load till payments' }); }
+  });
+
+  // Tells Safaricom where to report till payments. Live: once per till.
+  app.post('/api/admin/till-payments/register', authenticate, authorize('owner'), async (req, res) => {
+    try {
+      const r = await registerC2bUrls();
+      auditLog(req, 'c2b_registered', `Till payment reports registered for shortcode ${r.shortCode}: ${String(r.message).slice(0, 120)}`);
+      res.json({ success: true, ...r });
+    } catch (e) { console.error('C2B register failed:', e.message); res.status(400).json({ success: false, error: e.message }); }
+  });
+
+  // Local test server only: Safaricom can't reach this PC, so HQ can fake a
+  // till payment to try the sale and order flows end to end.
+  if (process.env.DEV_SERVER === '1') {
+    app.post('/api/dev/till-payment', authenticate, requirePermission('sales'), async (req, res) => {
+      const amount = Math.ceil(parseFloat(req.body && req.body.amount));
+      if (!(amount >= 1 && amount <= 1000000)) return res.status(400).json({ success: false, error: 'Enter an amount' });
+      const code = ('TS' + Date.now().toString(36) + Math.random().toString(36).slice(2)).toUpperCase().slice(0, 10);
+      await recordTillPayment({ TransID: code, TransAmount: amount, FirstName: 'TEST', BusinessShortCode: 'LOCAL' });
+      res.json({ success: true, code, amount });
+    });
+  }
+
+  // A customer (or staff) who paid the till by hand puts the M-Pesa code on an
+  // order. The code must be one Safaricom reported and not yet used.
+  app.post('/api/mpesa/claim-code', mpesaStatusLimiter, async (req, res) => {
+    const { orderId, code } = req.body || {};
+    try {
+      const staff = await staffFromRequest(req);
+      const customerPhone = staff ? null : await customerFromRequest(req);
+      if (!staff && !customerPhone) return res.status(401).json({ success: false, ...CUSTOMER_AUTH_ERROR });
+      if (!orderId || !ObjectId.isValid(orderId)) return res.status(400).json({ success: false, error: 'Invalid order' });
+      const order = await col.orders.findOne({ _id: new ObjectId(orderId) });
+      if (!order || (!staff && order.customerId !== customerPhone)) return res.status(404).json({ success: false, error: 'Order not found' });
+      if (order.status === 'cancelled') return res.status(400).json({ success: false, error: 'This order was cancelled.' });
+      if (order.paymentStatus === 'paid') return res.status(400).json({ success: false, error: 'This order is already paid.' });
+      const by = staff ? `staff:${staff.username}` : `customer:${customerPhone}`;
+      const payment = await claimTillPayment(code, { claimedFor: `order:${orderId}`, claimedBy: by });
+      if (!payment) return res.status(404).json({ success: false, error: "We haven't received that M-Pesa code on our till, or it was already used. Check the code, or wait a minute and try again." });
+      let updated;
+      try { updated = await creditOrderPayment(orderId, payment.amount); }
+      catch (e) { await releaseTillPayment(payment._id); throw e; }
+      sendPushToPhone(order.customerId, '✅ Payment received', `KES ${payment.amount} (${payment._id}) is on your order.`);
+      res.json({ success: true, amount: payment.amount, paymentStatus: updated && updated.paymentStatus });
+    } catch (e) { console.error('Claim M-Pesa code failed:', e); res.status(500).json({ success: false, error: 'Could not check that code' }); }
   });
 
   app.post('/api/mpesa/query', authenticate, async (req, res) => {

@@ -438,6 +438,9 @@ function Admin({ onExit }) {
   // is marked paid after 3 s. Say so, rather than "waiting for the customer's PIN".
   const [stkSimulated, setStkSimulated] = useState(false);
   const [stkError, setStkError] = useState('');
+  // Payments a customer keyed into the till by hand, as Safaricom reported them.
+  const [tillPays, setTillPays] = useState(null);
+  const [tillPaysMsg, setTillPaysMsg] = useState('');
   const [cameraScan, setCameraScan] = useState(false);
   const cameraScanRef = useRef(false);
   const scanRef = useRef(null);
@@ -1435,6 +1438,53 @@ const loadStockTransfers = async () => {
       setSaleCart([]); setAmountGiven(''); setCashPart(''); setMpesaPart(''); setCustPhone('');
       window._pendingSaleCart = null;
     }
+  };
+
+  const loadTillPayments = async () => {
+    setTillPaysMsg('');
+    try {
+      const r = await authGet(API_URL + '/admin/till-payments');
+      const d = await r.json();
+      if (!r.ok) { setTillPaysMsg(d.error || 'Could not load till payments'); return; }
+      setTillPays(d.payments || []);
+    } catch (e) { setTillPaysMsg('No connection — till payments need the internet.'); }
+  };
+
+  // Ring the basket up against one till payment. Never queued offline: the
+  // server must confirm the M-Pesa code is real and unused.
+  const payWithTillPayment = async (p) => {
+    if (!saleCart.length) return;
+    const saleData = { items: saleCart, paymentMethod: 'mpesa', tillCode: p.code, staff: cashier, customerPhone: custPhone, branchId: activeBranchId || undefined };
+    try {
+      const r = await authPost(API_URL + '/admin/sales', saleData);
+      const d = await r.json();
+      if (!d.success) { setTillPaysMsg(d.error || 'Could not use that payment'); loadTillPayments(); return; }
+      setLastChange({ change: d.change, total: d.total });
+      setReceipt({ items: [...saleCart], total: d.total, change: d.change, paymentMethod: 'mpesa ' + p.code, cashier, date: new Date(), phone: custPhone });
+      setSaleCart([]); setAmountGiven(''); setCashPart(''); setMpesaPart(''); setCustPhone('');
+      setTillPays(null); setTillPaysMsg('');
+      loadProducts({ lite: true }); loadSales(); checkAlerts();
+    } catch (e) { setTillPaysMsg('No connection — try again.'); }
+  };
+
+  const simulateTillPayment = async () => {
+    const amount = window.prompt('TEST SERVER: amount the pretend customer paid the till (KES)', String(Math.ceil(saleTotal) || 100));
+    if (!amount) return;
+    try {
+      const r = await authPost(API_URL + '/dev/till-payment', { amount });
+      const d = await r.json();
+      if (!d.success) { setTillPaysMsg(d.error || 'Could not simulate'); return; }
+      loadTillPayments();
+    } catch (e) { setTillPaysMsg('No connection — try again.'); }
+  };
+
+  const connectTillReports = async () => {
+    if (!window.confirm('Ask Safaricom to report every payment into the till to BlitzMall? On the live till this is normally done once.')) return;
+    try {
+      const r = await authPost(API_URL + '/admin/till-payments/register', {});
+      const d = await r.json();
+      alert(d.success ? `✅ Connected: Safaricom will report payments to ${d.shortCode}. (${d.message})` : `❌ ${d.error}`);
+    } catch (e) { alert('No connection — try again.'); }
   };
 
   // M-Pesa sale: the backend now records the sale automatically the moment
@@ -2544,6 +2594,28 @@ ${div}
                     {stkStatus === "waiting" && <div className="stk-waiting">{stkSimulated ? "🧪 TEST SERVER — M-Pesa is simulated: no prompt is sent to the phone, the sale is marked paid in 3 seconds." : "📱 STK Push sent! Waiting for customer to enter PIN..."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)",textDecoration:"underline"}}>Cancel</button></div>}
                     {stkStatus === "confirmed" && <div className="stk-ok">{stkSimulated ? "🧪 Simulated payment recorded — no money moved (test server)" : "✅ Payment confirmed!"}</div>}
                     {stkStatus === "failed" && <div className="stk-fail">❌ {stkError || "Payment failed. Try again."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)"}}>Retry</button></div>}
+                    {stkStatus !== "waiting" && (tillPays === null ? (
+                      <button type="button" className="blitz-admin-btn small" style={{marginTop:8}} onClick={loadTillPayments}>💰 Customer paid the till by hand?</button>
+                    ) : (
+                      <div className="till-pays" style={{marginTop:8}}>
+                        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+                          <b style={{fontSize:".85rem"}}>Till payments (last 24 h, unused)</b>
+                          <span>
+                            <button type="button" onClick={loadTillPayments} style={{cursor:"pointer",background:"none",border:"none",color:"var(--orange)"}}>Refresh</button>
+                            <button type="button" onClick={() => { setTillPays(null); setTillPaysMsg(''); }} style={{cursor:"pointer",background:"none",border:"none",color:"var(--muted)",marginLeft:10}}>Close</button>
+                          </span>
+                        </div>
+                        {tillPays.length === 0 && <p className="blitz-admin-muted" style={{fontSize:".8rem"}}>Nothing yet. Payments appear a few seconds after the customer gets their M-Pesa SMS.{user?.role === 'owner' && <> Not seeing any at all? <button type="button" onClick={connectTillReports} style={{cursor:"pointer",background:"none",border:"none",color:"var(--orange)",textDecoration:"underline",padding:0}}>Connect the till to Safaricom</button>.</>}</p>}
+                        {tillPays.map(p => (
+                          <div key={p.code} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"6px 0",borderTop:"1px solid var(--line, rgba(255,255,255,.08))"}}>
+                            <span style={{fontSize:".82rem"}}><b>{money(p.amount)}</b> · {p.firstName || "Customer"} · {new Date(p.receivedAt).toLocaleTimeString('en-KE',{hour:"2-digit",minute:"2-digit"})}<br /><span className="blitz-admin-muted">{p.code}</span></span>
+                            <button type="button" className="blitz-admin-btn small" disabled={!saleCart.length || p.amount + 0.001 < saleTotal} title={p.amount + 0.001 < saleTotal ? "Less than the sale total" : ""} onClick={() => payWithTillPayment(p)}>Use</button>
+                          </div>
+                        ))}
+                        {tillPaysMsg && <div className="stk-fail">{tillPaysMsg}</div>}
+                        {USING_LOCAL_SERVER && <button type="button" className="blitz-admin-btn small" style={{marginTop:6}} onClick={simulateTillPayment}>🧪 Simulate a till payment (test server)</button>}
+                      </div>
+                    ))}
                   </div>
                 )}
                 {payMethod === "split" && <div className="pos-cash"><label>Cash part<input type="text" inputMode="decimal" value={cashPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setCashPart(val); }} placeholder="KES" /></label><label>M-Pesa part<input type="text" inputMode="decimal" value={mpesaPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setMpesaPart(val); }} placeholder="KES" /></label><div className="pos-change show">Covered: {money(splitCovered)} / {money(saleTotal)}</div></div>}

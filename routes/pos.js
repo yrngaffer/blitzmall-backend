@@ -9,6 +9,7 @@ const { cleanPosItems, saleTotals } = require('../lib/orders');
 const { liveSales } = require('../lib/reports');
 const { invoiceSale, creditNoteFor } = require('../lib/etims');
 const { cleanPhone } = require('../lib/util');
+const { claimTillPayment, releaseTillPayment } = require('../lib/mpesa');
 
 module.exports = function register(app) {
   app.post('/api/admin/sales', authenticate, requirePermission('sales'), async (req, res) => {
@@ -33,7 +34,22 @@ module.exports = function register(app) {
       };
       const overrides = items.filter(i => i.priceOverride);
       if (overrides.length) sale.priceOverrides = overrides.length;
-      const result = await col.sales.insertOne(sale);
+      // Paid to the till by hand: the M-Pesa code Safaricom reported is used up
+      // by this sale, so one payment can't be rung up twice.
+      let tillPayment = null;
+      if (req.body.tillCode) {
+        tillPayment = await claimTillPayment(req.body.tillCode, { claimedFor: 'sale', claimedBy: `staff:${req.user.username}` });
+        if (!tillPayment) return res.status(409).json({ error: 'That till payment was not found or is already used.' });
+        if (tillPayment.amount + 0.001 < total) {
+          await releaseTillPayment(tillPayment._id);
+          return res.status(400).json({ error: `That payment is KES ${tillPayment.amount}, less than the sale total of KES ${total}.` });
+        }
+        Object.assign(sale, { paymentMethod: 'mpesa', mpesaPart: tillPayment.amount, amountGiven: tillPayment.amount, change: Math.round((tillPayment.amount - total) * 100) / 100, mpesaReceipt: tillPayment._id });
+      }
+      let result;
+      try { result = await col.sales.insertOne(sale); }
+      catch (e) { if (tillPayment) await releaseTillPayment(tillPayment._id); throw e; }
+      if (tillPayment) await col.db.collection('mpesa_c2b').updateOne({ _id: tillPayment._id }, { $set: { claimedFor: `sale:${result.insertedId}` } });
       // Selling below the shelf price is allowed at the till (haggling, damaged
       // stock) but every such line is flagged on the sale and audit-logged, so
       // the owner can spot a cashier "selling" to friends at KES 1.

@@ -131,7 +131,9 @@ module.exports = function register(app) {
         phone,
         whatsapp: process.env.SHOP_WHATSAPP || phone,
         location: process.env.SHOP_LOCATION || (branch && branch.location) || 'Matunda, Kakamega',
-        coords: SHOP_COORDS
+        coords: SHOP_COORDS,
+        // Buy Goods till customers can pay by hand when the prompt fails.
+        tillNumber: (process.env.MPESA_TILL_NUMBER || '').trim() || (process.env.DEV_SERVER === '1' ? 'TEST TILL' : '')
       });
     } catch (e) {
       console.error('shop-info error:', e);

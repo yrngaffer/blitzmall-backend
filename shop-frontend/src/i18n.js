@@ -40,7 +40,7 @@ const SW = {
   'Payment method': 'Njia ya malipo', 'Pay on delivery': 'Lipa ukipokea', 'Pay cash when it arrives': 'Lipa pesa taslimu ikifika',
   'Pay instantly via secure M-Pesa STK Push': 'Lipa sasa hivi kwa M-Pesa (salama)',
   'Promo code': 'Msimbo wa ofa', 'Order placed!': 'Oda imepokelewa!', 'Track my order': 'Fuatilia oda yangu',
-  'Waiting for Payment': 'Inasubiri malipo', 'Payment Failed': 'Malipo hayakufaulu',
+  'Waiting for Payment': 'Inasubiri malipo', 'Payment Failed': 'Malipo hayakufaulu', 'No prompt? Pay by hand:': 'Hukupata ombi? Lipa mwenyewe:', 'Then enter the code from your M-Pesa SMS:': 'Kisha weka nambari ya muamala kutoka kwa SMS ya M-Pesa:', 'Confirm': 'Thibitisha',
   'Use Virtual Wallet Cash': 'Tumia pesa za pochi', 'Wallet Applied': 'Pochi imetumika',
   'Brilliant is preparing your order. Watch your phone for updates.': 'Tunaandaa oda yako. Angalia simu yako kwa habari.',
   '📋 Saved Carts / Templates': '📋 Vikapu vilivyohifadhiwa', 'Save Cart Template': 'Hifadhi kikapu',
