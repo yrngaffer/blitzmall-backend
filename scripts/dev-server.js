@@ -53,16 +53,26 @@ function ensureDependencies() {
   }
 }
 
+// The main checkout, also from inside a git worktree (which is a copy of it).
+function mainCheckout() {
+  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' });
+  return git.status === 0 && git.stdout.trim() ? path.dirname(git.stdout.trim()) : ROOT;
+}
+
+// One set of dev secrets for every copy of the project, kept in the main
+// checkout's .dev/. They all share the blitzmall_dev database, and an
+// authenticator set up under one copy's key can't be read under another's, so
+// every sign-in code would be refused.
 function devSecrets() {
-  const file = path.join(DEV_DIR, 'secrets.json');
+  const file = path.join(mainCheckout(), '.dev', 'secrets.json');
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { /* first run */ }
-  fs.mkdirSync(DEV_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const secrets = {
     JWT_SECRET: crypto.randomBytes(32).toString('hex'),
     MFA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
   };
   fs.writeFileSync(file, JSON.stringify(secrets, null, 2));
-  console.log('🔑 Generated dev-only secrets in .dev/secrets.json');
+  console.log(`🔑 Generated dev-only secrets in ${file}`);
   return secrets;
 }
 
@@ -136,9 +146,7 @@ async function prepareDevDatabase() {
 // This folder's .env, or — in a git worktree, which has none — the main
 // checkout's, so every copy of the project finds the same M-Pesa keys.
 function readDotenv() {
-  const candidates = [path.join(ROOT, '.env')];
-  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' });
-  if (git.status === 0 && git.stdout.trim()) candidates.push(path.join(path.dirname(git.stdout.trim()), '.env'));
+  const candidates = [path.join(ROOT, '.env'), path.join(mainCheckout(), '.env')];
   for (const file of candidates) {
     try { return require('dotenv').parse(fs.readFileSync(file)); } catch (e) { /* try the next */ }
   }
