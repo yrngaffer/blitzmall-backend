@@ -5,6 +5,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { waLink } from './whatsapp';
+import { ReceiveModal, EditPoModal, SupplierBillsCard, AutoRestockSetting } from './AdminBuying';
 
 const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-KE');
 const when = (d) => (d ? new Date(d).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -498,13 +499,17 @@ function SlotSettings({ api, user }) {
 }
 
 // ===== SUPPLIERS & PURCHASE ORDERS =====
-export function SuppliersTab({ api, onStockChanged }) {
+export function SuppliersTab({ api, user, onStockChanged }) {
+  const blank = { name: '', phone: '', contactPerson: '', leadTimeDays: '', paymentTermsDays: '' };
   const [suppliers, setSuppliers] = useState([]);
   const [pos, setPos] = useState([]);
   const [suggest, setSuggest] = useState(null);
   const [coverDays, setCoverDays] = useState(14);
-  const [form, setForm] = useState({ name: '', phone: '', contactPerson: '', leadTimeDays: '' });
+  const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState(null);
+  const [receiving, setReceiving] = useState(null);
+  const [editingPo, setEditingPo] = useState(null);
+  const [billsKey, setBillsKey] = useState(0);
 
   const load = useCallback(async () => {
     const [s, p] = await Promise.all([api.authGet(api.API_URL + '/admin/suppliers').then(json), api.authGet(api.API_URL + '/admin/purchase-orders').then(json)]);
@@ -520,7 +525,7 @@ export function SuppliersTab({ api, onStockChanged }) {
     e.preventDefault();
     const d = await json(editing ? await api.authPut(api.API_URL + '/admin/suppliers/' + editing, form) : await api.authPost(api.API_URL + '/admin/suppliers', form));
     if (!d.success) { alert(d.error || 'Failed'); return; }
-    setForm({ name: '', phone: '', contactPerson: '', leadTimeDays: '' }); setEditing(null); load();
+    setForm(blank); setEditing(null); load();
   };
   const delSupplier = async (id) => { if (!window.confirm('Delete this supplier? Products keep their stock.')) return; await api.authDelete(api.API_URL + '/admin/suppliers/' + id); load(); };
 
@@ -528,31 +533,26 @@ export function SuppliersTab({ api, onStockChanged }) {
     const items = group.items.map(i => ({ productId: i.productId, qty: i.suggestedQty, unitCost: i.unitCost }));
     const d = await json(await api.authPost(api.API_URL + '/admin/purchase-orders', { supplierId: group.supplierId, supplierName: group.supplierName, items }));
     if (!d.success) { alert(d.error || 'Failed'); return; }
-    load();
-    alert(`Purchase order #${d.purchaseOrder.poNumber} created — ${money(d.purchaseOrder.total)}. Edit quantities below before sending if needed.`);
+    load(); loadSuggest();
+    setEditingPo(d.purchaseOrder);
   };
   const poText = (po) => `Hello${po.supplierName ? ' ' + po.supplierName : ''}, BlitzMall order #${po.poNumber}:\n` + po.items.map(i => `• ${i.name} — ${i.qty}${i.unit && i.unit !== 'pcs' ? ' ' + i.unit : ''}`).join('\n') + `\nEstimated total ${money(po.total)}. Thank you!`;
   const markSent = async (po) => { await api.authPut(api.API_URL + '/admin/purchase-orders/' + po._id, { status: 'sent' }); load(); };
   const cancelPo = async (po) => { if (!window.confirm('Cancel this purchase order?')) return; await api.authPut(api.API_URL + '/admin/purchase-orders/' + po._id, { status: 'cancelled' }); load(); };
-  const receive = async (po) => {
-    const items = [];
-    for (const i of po.items) {
-      const got = window.prompt(`${i.name}: how many arrived? (ordered ${i.qty})`, String(i.qty));
-      if (got === null) return;
-      const cost = window.prompt(`${i.name}: cost per ${i.unit && i.unit !== 'pcs' ? i.unit : 'item'} (KES)`, String(i.unitCost));
-      if (cost === null) return;
-      items.push({ productId: i.productId, receivedQty: parseFloat(got) || 0, unitCost: parseFloat(cost) || 0 });
-    }
-    const recordExpense = window.confirm('Record this delivery as an expense (money paid to the supplier)?');
-    const d = await json(await api.authPost(api.API_URL + `/admin/purchase-orders/${po._id}/receive`, { items, recordExpense }));
-    if (!d.success) { alert(d.error || 'Failed'); return; }
-    alert(`✅ Stock updated — received ${money(d.receivedTotal)}.`);
-    load(); loadSuggest(); if (onStockChanged) onStockChanged();
+  const received = (d) => {
+    setReceiving(null);
+    const note = d.payment === 'credit' ? ` Added to what you owe, due ${new Date(d.dueDate).toLocaleDateString('en-KE')}.` : d.payment === 'paid' ? ' Recorded as an expense.' : '';
+    alert(`✅ Stock updated, received ${money(d.receivedTotal)}.${note}`);
+    load(); loadSuggest(); setBillsKey(k => k + 1); if (onStockChanged) onStockChanged();
   };
 
   return (
     <div className="blitz-admin-body">
       <h2>🚚 Suppliers & re-orders</h2>
+      {receiving && <ReceiveModal api={api} po={receiving} supplier={suppliers.find(s => s._id === receiving.supplierId)} onClose={() => setReceiving(null)} onDone={received} />}
+      {editingPo && <EditPoModal api={api} po={editingPo} onClose={() => setEditingPo(null)} onDone={() => { setEditingPo(null); load(); loadSuggest(); }} />}
+      <SupplierBillsCard api={api} suppliers={suppliers} refreshKey={billsKey} />
+      <AutoRestockSetting api={api} user={user} />
       <div className="ax-section">
         <div className="blitz-admin-row-between">
           <h3>📋 Suggested re-orders</h3>
@@ -561,7 +561,12 @@ export function SuppliersTab({ api, onStockChanged }) {
         {!suggest ? <p className="blitz-admin-muted">Loading…</p> : !suggest.suppliers || !suggest.suppliers.length ? <p className="blitz-admin-empty">Nothing needs re-ordering for the next {coverDays} days. 🎉</p> : suggest.suppliers.map(g => (
           <div key={g.supplierId || 'none'} className="ax-card">
             <div className="blitz-admin-row-between"><b>{g.supplierName}</b><span>{money(g.estimatedCost)}</span></div>
-            {g.items.map(i => <div key={i.productId} className="blitz-admin-muted">{i.name}: {i.stock} left{i.dailyRate ? ` · sells ${i.dailyRate}/day` : ''} → order <b>{i.suggestedQty}</b></div>)}
+            {g.leadTimeDays > 0 && <div className="blitz-admin-muted">Takes {g.leadTimeDays} day{g.leadTimeDays === 1 ? '' : 's'} to arrive</div>}
+            {g.items.map(i => (
+              <div key={i.productId} className="blitz-admin-muted">
+                {i.name}: {i.stock} left{i.onOrder ? `, ${i.onOrder} on order` : ''}{i.dailyRate ? ` · sells ${i.dailyRate}/day` : ''} → order <b>{i.suggestedQty}</b>
+              </div>
+            ))}
             <div className="ax-actions"><button className="blitz-admin-btn small" onClick={() => createPo(g)}>Create purchase order</button></div>
           </div>
         ))}
@@ -571,14 +576,18 @@ export function SuppliersTab({ api, onStockChanged }) {
         <h3>🧾 Purchase orders</h3>
         {pos.length === 0 ? <p className="blitz-admin-empty">No purchase orders yet.</p> : pos.map(po => (
           <div key={po._id} className={`ax-card po-${po.status}`}>
-            <div className="blitz-admin-row-between"><b>PO #{po.poNumber} · {po.supplierName}</b><span className={`ax-badge ${po.status}`}>{po.status}</span></div>
+            <div className="blitz-admin-row-between">
+              <b>PO #{po.poNumber} · {po.supplierName}</b>
+              <span>{po.autoDrafted && po.status === 'draft' && <span className="blitz-admin-muted">auto </span>}<span className={`ax-badge ${po.status}`}>{po.status}</span></span>
+            </div>
             <div className="blitz-admin-muted">{po.items.map(i => `${i.name} ×${po.status === 'received' ? i.receivedQty : i.qty}`).join(', ')}</div>
             <div className="blitz-admin-muted">{when(po.createdAt)} · {money(po.status === 'received' ? po.receivedTotal : po.total)}</div>
             {['draft', 'sent'].includes(po.status) && (
               <div className="ax-actions">
                 {po.supplierPhone && <a className="blitz-admin-btn small" href={waLink(po.supplierPhone, poText(po))} target="_blank" rel="noreferrer" onClick={() => markSent(po)}>💬 Send on WhatsApp</a>}
+                {po.status === 'draft' && <button className="blitz-admin-btn small" onClick={() => setEditingPo(po)}>Edit</button>}
                 {po.status === 'draft' && <button className="blitz-admin-btn small" onClick={() => markSent(po)}>Mark sent</button>}
-                <button className="blitz-admin-btn small ax-green" onClick={() => receive(po)}>📦 Receive goods</button>
+                <button className="blitz-admin-btn small ax-green" onClick={() => setReceiving(po)}>📦 Receive goods</button>
                 <button className="pos-void" onClick={() => cancelPo(po)}>cancel</button>
               </div>
             )}
@@ -593,14 +602,15 @@ export function SuppliersTab({ api, onStockChanged }) {
           <input placeholder="Phone (WhatsApp)" value={form.phone} onChange={e => setForm(f => ({ ...f, phone: e.target.value }))} />
           <input placeholder="Contact person" value={form.contactPerson} onChange={e => setForm(f => ({ ...f, contactPerson: e.target.value }))} />
           <input type="number" placeholder="Lead time (days)" value={form.leadTimeDays} onChange={e => setForm(f => ({ ...f, leadTimeDays: e.target.value }))} />
+          <input type="number" placeholder="Pay within (days)" value={form.paymentTermsDays} onChange={e => setForm(f => ({ ...f, paymentTermsDays: e.target.value }))} />
           <button className="blitz-admin-btn small" type="submit">{editing ? 'Save' : '+ Add supplier'}</button>
-          {editing && <button type="button" className="pos-void" onClick={() => { setEditing(null); setForm({ name: '', phone: '', contactPerson: '', leadTimeDays: '' }); }}>cancel</button>}
+          {editing && <button type="button" className="pos-void" onClick={() => { setEditing(null); setForm(blank); }}>cancel</button>}
         </form>
         {suppliers.map(s => (
           <div key={s._id} className="ax-card blitz-admin-row-between">
-            <div><b>{s.name}</b><div className="blitz-admin-muted">{[s.contactPerson, s.phone, s.productCount ? `${s.productCount} products` : ''].filter(Boolean).join(' · ')}</div></div>
+            <div><b>{s.name}</b><div className="blitz-admin-muted">{[s.contactPerson, s.phone, s.productCount ? `${s.productCount} products` : '', s.leadTimeDays ? `${s.leadTimeDays}d delivery` : '', s.paymentTermsDays !== undefined ? `pay in ${s.paymentTermsDays}d` : ''].filter(Boolean).join(' · ')}</div></div>
             <div className="ax-actions">
-              <button className="blitz-admin-btn small" onClick={() => { setEditing(s._id); setForm({ name: s.name, phone: s.phone, contactPerson: s.contactPerson, leadTimeDays: s.leadTimeDays }); }}>edit</button>
+              <button className="blitz-admin-btn small" onClick={() => { setEditing(s._id); setForm({ name: s.name, phone: s.phone, contactPerson: s.contactPerson, leadTimeDays: s.leadTimeDays, paymentTermsDays: s.paymentTermsDays ?? '' }); }}>edit</button>
               <button className="pos-void" onClick={() => delSupplier(s._id)}>delete</button>
             </div>
           </div>

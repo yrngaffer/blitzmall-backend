@@ -10,7 +10,7 @@ const receiptNo = (id) => String(id || '').slice(-6).toUpperCase();
 const linkBtn = { background: 'none', border: 'none', color: 'var(--orange)', textDecoration: 'underline', cursor: 'pointer', padding: 0 };
 const decimal = (setter) => (e) => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) setter(v); };
 
-function Modal({ title, onClose, children, wide }) {
+export function Modal({ title, onClose, children, wide }) {
   return (
     <div className="blitz-admin-modal-overlay" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000, padding: 16 }}>
       <div
@@ -55,7 +55,7 @@ function AskSheet({ req, onDone }) {
     </Modal>
   );
 }
-function useAsk() {
+export function useAsk() {
   const [req, setReq] = useState(null);
   const ask = useCallback((opts) => new Promise(resolve => setReq({ ...opts, resolve })), []);
   const sheet = req ? <AskSheet key={req.title} req={req} onDone={(out) => { req.resolve(out); setReq(null); }} /> : null;

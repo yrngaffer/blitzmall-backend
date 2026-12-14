@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
 import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
+import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton } from './AdminBuying';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
 import AdminSettings from './screens/AdminSettings';
 import { useReauth } from './components/SettingsKit';
@@ -455,6 +456,7 @@ function Admin({ onExit }) {
   const [flashSaleDiscountInput, setFlashSaleDiscountInput] = useState('30');
   const [flashSaleDurationInput, setFlashSaleDurationInput] = useState('24');
   const [products, setProducts] = useState([]);
+  const [showLabels, setShowLabels] = useState(false);
   const [orders, setOrders] = useState([]);
   const [form, setForm] = useState(BLANK);
   const [editingId, setEditingId] = useState(null);
@@ -2578,6 +2580,7 @@ ${shopFooter()}
             <span className="hq-side-avatar sm">{(user?.name || user?.username || '?').slice(0, 1).toUpperCase()}</span>
             {!isCashier && <span>{user?.name} · {user?.role}{user?.branchId ? ' · ' + (branches.find(b => b._id === user.branchId)?.name || 'Branch') : ''}</span>}
           </button>
+          <ClockButton api={extrasApi} />
           {onExit && <button className="blitz-admin-bell hq-shop-btn" title="Customer shop" onClick={onExit}>🛍️</button>}
           <button className="blitz-admin-bell" title="Settings" onClick={() => setTab('settings')}>⚙️</button>
           <button className="blitz-admin-exit" onClick={logout}>Sign out</button>
@@ -2875,6 +2878,7 @@ ${shopFooter()}
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Total Sales Processed:</span><b>{shiftSummary.salesCount} sales</b></div>
             </div>
 
+            <ShiftZReportButton api={extrasApi} shiftId={shiftSummary.shiftId} />
             <button className="blitz-admin-btn" style={{width:'100%',padding:12}} onClick={() => setShiftSummary(null)}>Got it, Close Report</button>
           </div>
         </div>
@@ -2883,7 +2887,8 @@ ${shopFooter()}
 
       {safeTab === "inventory" && (
         <div className="blitz-admin-body">
-          <div className="blitz-admin-row-between"><h2>Inventory</h2><div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button className="blitz-admin-btn small" onClick={exportInventoryExcel}>📊 Excel</button><button className="blitz-admin-btn small" onClick={() => importExcelInputRef.current && importExcelInputRef.current.click()} disabled={importingExcel}>{importingExcel ? "⏳ Importing…" : "📥 Import"}</button><input ref={importExcelInputRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={handleImportExcel} /><button className="blitz-admin-btn small" onClick={() => setShowCategoriesModal(true)}>📂 Manage Categories</button><button className="blitz-admin-btn small" onClick={() => { if (showForm) { resetForm(); } else { setForm(f => ({ ...f, category: inventoryCategory || f.category })); setShowForm(true); } }}>{showForm ? "✕ Cancel" : "➕ Add stock"}</button></div></div>
+          <div className="blitz-admin-row-between"><h2>Inventory</h2><div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button className={`blitz-admin-btn small${showLabels ? ' ax-green' : ''}`} onClick={() => setShowLabels(v => !v)}>🏷️ Labels</button><button className="blitz-admin-btn small" onClick={exportInventoryExcel}>📊 Excel</button><button className="blitz-admin-btn small" onClick={() => importExcelInputRef.current && importExcelInputRef.current.click()} disabled={importingExcel}>{importingExcel ? "⏳ Importing…" : "📥 Import"}</button><input ref={importExcelInputRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={handleImportExcel} /><button className="blitz-admin-btn small" onClick={() => setShowCategoriesModal(true)}>📂 Manage Categories</button><button className="blitz-admin-btn small" onClick={() => { if (showForm) { resetForm(); } else { setForm(f => ({ ...f, category: inventoryCategory || f.category })); setShowForm(true); } }}>{showForm ? "✕ Cancel" : "➕ Add stock"}</button></div></div>
+          {showLabels && <LabelsCard api={extrasApi} products={products} refreshKey={products} />}
           <div className="inv-cats">
             <button className={!inventoryCategory ? 'on' : ''} onClick={() => setInventoryCategory('')} title="Show all stock">📦 All <span className="cnt">({products.length})</span></button>
             {inventoryCats.map(c => (
@@ -3242,6 +3247,7 @@ ${shopFooter()}
         <div className="blitz-admin-body">
           <div className="blitz-admin-row-between"><h2>Records</h2><div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button className="blitz-admin-btn small" onClick={loadSummary}>↻ Refresh</button><button className="blitz-admin-btn small" onClick={exportSalesPDF}>📄 PDF</button><button className="blitz-admin-btn small" onClick={exportBackup}>⬇ JSON</button></div></div>
           <DailyReportCard api={extrasApi} user={user} />
+          <ZReportCard api={extrasApi} />
           <InsightsCard api={extrasApi} />
           <MpesaReconcileCard api={extrasApi} />
           <div className="rec-periods">{Object.keys(periodLabel).map(k => <button key={k} className={period===k?"on":""} onClick={() => setPeriod(k)}>{periodLabel[k]}</button>)}</div>
@@ -3941,7 +3947,7 @@ ${shopFooter()}
 
       {safeTab === "customers" && user?.role === 'owner' && <CustomersTab api={extrasApi} />}
       {safeTab === "deliveries" && <DeliveriesTab api={extrasApi} user={user} />}
-      {safeTab === "suppliers" && <SuppliersTab api={extrasApi} onStockChanged={loadProducts} />}
+      {safeTab === "suppliers" && <SuppliersTab api={extrasApi} user={user} onStockChanged={loadProducts} />}
       {safeTab === "bundles" && <BundlesTab api={extrasApi} />}
       {safeTab === "suppliers" && <div className="blitz-admin-body" style={{paddingTop:0}}><CostWatchCard api={extrasApi} user={user} onPriceChanged={loadProducts} /></div>}
       {safeTab === "layaway" && <LayawayTab api={extrasApi} products={products} user={user} onStockChanged={loadProducts} />}
@@ -4063,6 +4069,7 @@ ${shopFooter()}
         <div className="blitz-admin-body">
           <h2>Staff & Cashiers</h2>
           {(user?.role === 'owner' || user?.permissions?.includes('records')) && <StaffPerformanceCard api={extrasApi} />}
+          <TimesheetCard api={extrasApi} user={user} />
 
           {/* Non-login cashier names for POS selector */}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginBottom:16}}>

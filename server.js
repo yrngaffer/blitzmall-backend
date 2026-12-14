@@ -215,6 +215,9 @@ require('./routes/returns')(app);
 require('./routes/layaway')(app);
 require('./routes/repeatOrders')(app);
 require('./routes/backOffice')(app);
+require('./routes/supplierBills')(app);
+require('./routes/labels')(app);
+require('./routes/timeClock')(app);
 
 // Serve React frontend for any non-API route (React Router support)
 app.get('/*path', (req, res, next) => {

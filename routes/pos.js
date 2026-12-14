@@ -297,7 +297,8 @@ module.exports = function register(app) {
           closingCash: parseFloat(closingCash),
           difference,
           salesCount: salesList.length,
-          cashRefunds, layawayCashIn, layawayCashOut
+          cashRefunds, layawayCashIn, layawayCashOut,
+          shiftId: active._id
         }
       });
     } catch (err) {
