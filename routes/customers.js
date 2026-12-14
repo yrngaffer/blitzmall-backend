@@ -1,5 +1,7 @@
 // Customer profile, saved baskets and reviews.
 const { ObjectId } = require('mongodb');
+const { rowOutstanding } = require('../lib/credit');
+const { sumMoney } = require('../lib/money');
 const { auditLog, authenticate, authenticateCustomer, authorize, optionalCustomer, requirePermission } = require('../lib/auth');
 const { requireReauth } = require('../lib/mfa');
 const { ensureReferralCode } = require('../lib/customers');
@@ -16,8 +18,9 @@ const WIPE_CONFIRM = 'DELETE ALL CUSTOMERS';    // phrase the owner types to wip
 
 // Everything that belongs to a customer account, as [collection, filter] pairs.
 // `phoneMatch` selects by phone (a value or an operator object); `voucherMatch`
-// selects personal vouchers by ownerPhone. Staff push tokens have no phone, so
-// they never match.
+// selects personal vouchers by ownerPhone. Only CUSTOMER push-token docs are
+// removed: the same phone's token can also have a staff doc (one APK serves
+// both sides), and wiping shoppers must never switch off the owner's alerts.
 const customerDataTargets = (phoneMatch, voucherMatch) => [
   ['customers', { phone: phoneMatch }],
   ['loyalty', { phone: phoneMatch }],
@@ -25,7 +28,7 @@ const customerDataTargets = (phoneMatch, voucherMatch) => [
   ['ai_chats', { phone: phoneMatch }],
   ['promo_claims', { phone: phoneMatch }],
   ['promo_cooldowns', { phone: phoneMatch }],
-  ['notification_tokens', { phone: phoneMatch }],
+  ['notification_tokens', { phone: phoneMatch, role: { $ne: 'staff' } }],
   ['notifications_feed', { audience: 'customer', phone: phoneMatch }],
   ['saved_baskets', { customerId: phoneMatch }],
   ['redemptions', { customerId: phoneMatch }],
@@ -69,9 +72,10 @@ module.exports = function register(app) {
       const myReferralCode = await ensureReferralCode(cust);
       const orders = await col.orders.find({ customerId: phone }).toArray();
       const active = orders.filter(o => o.status !== 'cancelled');
-      const totalSpent = active.reduce((s, o) => s + (o.totalPrice || 0), 0);
+      const totalSpent = sumMoney(active, o => o.totalPrice);
       const credits = await col.credit.find({ phone }).toArray();
-      const outstandingDebt = credits.filter(c => !c.paid).reduce((s, c) => s + (c.amount || 0), 0);
+      // Outstanding = what's still owed after any partial repayments.
+      const outstandingDebt = sumMoney(credits, rowOutstanding);
       const loyalty = await col.loyalty.findOne({ phone });
       const vouchers = await col.coupons.find({ ownerPhone: phone, active: true }).toArray();
       const tier = loyalty ? tierFromPoints(loyalty.points) : 'Bronze';
@@ -213,7 +217,7 @@ module.exports = function register(app) {
       ]);
       if (!cust && !orders.length && !loyalty) return res.status(404).json({ error: 'Customer not found' });
       const active = orders.filter(o => o.status !== 'cancelled');
-      const outstandingDebt = credits.filter(c => !c.paid).reduce((s, c) => s + (c.amount || 0), 0);
+      const outstandingDebt = sumMoney(credits, rowOutstanding);
       const lastWithAddr = orders.find(o => o.deliveryLocation || o.deliveryArea);
       const now = Date.now();
       res.json({
@@ -223,7 +227,7 @@ module.exports = function register(app) {
         createdAt: (cust && cust.createdAt) || null,
         lastLoginAt: (cust && cust.lastLoginAt) || null,
         orderCount: active.length,
-        totalSpent: Math.round(active.reduce((s, o) => s + (o.totalPrice || 0), 0) * 100) / 100,
+        totalSpent: sumMoney(active, o => o.totalPrice),
         outstandingDebt: Math.round(outstandingDebt * 100) / 100,
         points: loyalty ? loyalty.points || 0 : 0,
         tier: loyalty ? loyalty.tier : 'Bronze',
@@ -319,7 +323,7 @@ module.exports = function register(app) {
       const counts = {};
       for (const [name, filter] of targets) counts[name] = await col[name].countDocuments(filter);
       const walletDocs = await col.loyalty.find(targets.find(t => t[0] === 'loyalty')[1]).toArray();
-      const walletMoney = Math.round(walletDocs.reduce((s, l) => s + (l.walletBalance || 0), 0) * 100) / 100;
+      const walletMoney = sumMoney(walletDocs, l => l.walletBalance);
       if (req.body && req.body.dryRun) return res.json({ success: true, dryRun: true, counts, walletMoney, keptOwnerAccounts: keep.length });
 
       if (!req.body || req.body.confirm !== WIPE_CONFIRM) return res.status(400).json({ error: `Type ${WIPE_CONFIRM} to confirm.` });

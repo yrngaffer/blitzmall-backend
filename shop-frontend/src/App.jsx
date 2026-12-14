@@ -3,9 +3,9 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
 import ErrorBoundary from './ErrorBoundary';
 import { t, getLanguage, setLanguage } from './i18n';
-import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel } from './pricing';
+import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel, applyBundles } from './pricing';
 import { SlotPicker, WalletTopUp, ProductReviews, Stars } from './CustomerExtras';
-import { MeScreen, RewardsScreen, SettingsScreen, EditProfileScreen, AboutScreen } from './screens/CustomerScreens';
+import { MeScreen, DebtScreen, RewardsScreen, SettingsScreen, EditProfileScreen, AboutScreen } from './screens/CustomerScreens';
 import { ConfirmSheet } from './components/SettingsKit';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { Capacitor } from '@capacitor/core';
@@ -13,9 +13,14 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import LockScreen from './LockScreen';
 import { isLockEnabled, onAppBackground, biometricCapability, hasPin, setPin, setLockConfig } from './appLock';
-import { getPushToken, onPushTap, isNativeApp, pushPlatform } from './push';
+import {
+  getPushToken, onPushTap, onPushReceived, onPushTokenChange, isNativeApp, pushPermission,
+  lastPushToken, registeredToken, registrationIsFresh, sendRegistration, sendUnregister,
+  nativeBuild, MIN_BANNER_BUILD, showWebNotification, deviceAlertsStatus
+} from './push';
 import { getDefaultApiUrl } from './apiUrl';
 import { withoutInlinePhotos } from './offline';
+import { waShareLink } from './whatsapp';
 const Admin = React.lazy(() => import('./Admin'));
 
 const API_URL = getDefaultApiUrl();
@@ -61,6 +66,71 @@ const custFetch = async (url, opts = {}) => {
   return res;
 };
 
+// ---- Push notifications: helpers that need no React state ----
+// One phone = one FCM token, registered separately for the shopper ('customer')
+// and, when a staff member is signed in to HQ on this device, for 'staff'.
+const PUSH_OFFERS_KEY = 'blitz_push_offers';          // "Deals & offers" switch (default on)
+const PUSH_CARD_KEY = 'blitz_push_card_dismissed_at';  // Home "turn on alerts" card
+const OLD_APK_BANNER_KEY = 'blitz_old_apk_banner_at';  // Home "update the app" banner
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+// A data.screen from a customer push → the screen it opens.
+const PUSH_SCREENS = { orders: 'orders', offers: 'offers', rewards: 'rewards', home: 'home' };
+const pushTurnedOff = () => { try { return localStorage.getItem('blitz_push_enabled') === 'false'; } catch (e) { return false; } };
+const pushOffersOn = () => { try { return localStorage.getItem(PUSH_OFFERS_KEY) !== 'false'; } catch (e) { return true; } };
+const dismissedRecently = (key) => {
+  try { const at = Number(localStorage.getItem(key)); return !!at && Date.now() - at < WEEK_MS; } catch (e) { return false; }
+};
+// Staff (HQ) session that Admin.jsx keeps on this device — localStorage, with
+// sessionStorage as the fallback older builds used.
+const readStaffSession = () => {
+  const get = (k) => { try { return localStorage.getItem(k) || sessionStorage.getItem(k); } catch (e) { return null; } };
+  const token = get('bm_token');
+  let user = null;
+  try { user = JSON.parse(get('bm_user') || 'null'); } catch (e) { user = null; }
+  return token && user ? { token, user } : null;
+};
+// Staff push calls go to the same server as HQ (API_URL) with the staff token
+// read at call time. A 401 is simply ignored — no sign-out side effects.
+const staffFetch = (url, init = {}) => {
+  const s = readStaffSession();
+  const headers = { ...(init.headers || {}) };
+  if (s) headers.Authorization = 'Bearer ' + s.token;
+  return fetch(url, { ...init, headers });
+};
+// One silent token lookup shared by the customer and staff registrations
+// (never shows a permission prompt).
+let silentTokenPromise = null;
+const silentPushToken = () => {
+  if (!silentTokenPromise) {
+    const p = getPushToken({ prompt: false });
+    silentTokenPromise = p;
+    const clear = () => setTimeout(() => { if (silentTokenPromise === p) silentTokenPromise = null; }, 30000);
+    p.then(clear, clear);
+  }
+  return silentTokenPromise;
+};
+// Register this device for the signed-in staff member's alerts (new orders,
+// payments, stock) whether or not HQ is open. verify=true asks the phone for
+// its current token (launch); otherwise the saved one is used (resume). Skips
+// the POST while the last success for this token + user is under 12 h old.
+const registerStaffPush = async ({ token, verify = false, force = false } = {}) => {
+  const s = readStaffSession();
+  const who = s && s.user && s.user.username;
+  if (!who) return null;
+  let tok = token || (verify ? null : lastPushToken());
+  if (!tok && verify) tok = (await silentPushToken()).token;
+  if (!tok || (!force && registrationIsFresh('staff', tok, { who }))) return null;
+  return sendRegistration({ fetcher: staffFetch, apiUrl: API_URL, kind: 'staff', token: tok, who });
+};
+// Forget THIS device's customer alerts (sign out, session ended). The session
+// token is captured now, so it still works after the session is cleared, and a
+// 401 here never re-triggers the session-expired handler.
+const unregisterCustomerPush = () => {
+  const c = readStoredCustomer();
+  const tok = c && c.token;
+  const fetcher = (url, init = {}) => fetch(url, { ...init, headers: { ...(init.headers || {}), ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } });
+  return sendUnregister({ fetcher, apiUrl: API_URL, kind: 'customer', token: lastPushToken() }).catch(() => null);
+};
 
 // Handle for the extracted customer components (CustomerExtras.jsx).
 const api = { API_URL, custFetch: (...a) => custFetch(...a) };
@@ -407,7 +477,10 @@ function LiveMap({ from, to, rider, height = 180 }) {
 }
 
 function App() {
-  const [isAdmin, setIsAdmin] = useState(false);
+  // The PC app opens straight into HQ when a staff member is signed in on it.
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try { return !!window.blitzDesktop && !!readStaffSession(); } catch (e) { return false; }
+  });
   const [screen, setScreen] = useState('splash');
   const [perfMode, setPerfMode] = useState(() => {
     try {
@@ -502,6 +575,7 @@ function App() {
   }, [aiMessages, aiLoading]);
 
   const [banners, setBanners] = useState(DEFAULT_BANNERS);
+  const [bundles, setBundles] = useState([]);
   const [scratchResult, setScratchResult] = useState(null);
   const [scratchRevealed, setScratchRevealed] = useState(false);
 
@@ -523,6 +597,18 @@ function App() {
     try { return localStorage.getItem('blitz_push_enabled') === 'true'; } catch { return false; }
   });
   const [testPushBusy, setTestPushBusy] = useState(false);
+  // What this device really has: OS permission ('granted' | 'prompt' | 'denied'
+  // | 'unsupported', null until checked), whether THIS token is registered on
+  // the server for the shopper, and why the last token lookup failed.
+  const [pushInfo, setPushInfo] = useState(() => {
+    const tok = lastPushToken();
+    return { permission: null, registered: !!tok && registeredToken('customer') === tok, reason: null };
+  });
+  const [pushOffers, setPushOffersState] = useState(pushOffersOn);
+  const [pushCardHidden, setPushCardHidden] = useState(() => dismissedRecently(PUSH_CARD_KEY));
+  const [oldApkBannerHidden, setOldApkBannerHidden] = useState(() => dismissedRecently(OLD_APK_BANNER_KEY));
+  const [nativeBuildNo, setNativeBuildNo] = useState(null); // installed APK versionCode (null: web/PC/unknown)
+  const [pushScreen, setPushScreen] = useState(null); // screen a tapped push asked for, opened once unlocked
   const [welcomeMsg, setWelcomeMsg] = useState(null);
   const [profile, setProfile] = useState(() => {
     try { return JSON.parse(localStorage.getItem('blitz_profile')) || null; } catch { return null; }
@@ -661,6 +747,10 @@ function App() {
     } catch (e) { console.warn('Failed to load banners'); }
   }, []);
 
+  const loadBundles = useCallback(async () => {
+    try { const r = await custFetch(`${API_URL}/bundles`); const d = await r.json(); if (Array.isArray(d)) setBundles(d); } catch (e) {}
+  }, []);
+
   const touchStartYRef = useRef(0);
   const pullDistanceRef = useRef(0);
   const rafIdRef = useRef(null);
@@ -713,6 +803,7 @@ function App() {
   useEffect(() => {
     loadProducts();
     loadBanners();
+    loadBundles();
     window.addEventListener('online', loadProducts);
     window.addEventListener('online', loadBanners);
     try { SplashScreen.hide(); } catch {}
@@ -720,7 +811,7 @@ function App() {
       window.removeEventListener('online', loadProducts);
       window.removeEventListener('online', loadBanners);
     };
-  }, [loadProducts, loadBanners]);
+  }, [loadProducts, loadBanners, loadBundles]);
 
   useEffect(() => {
     if (!banners || banners.length <= 1) return;
@@ -1173,6 +1264,7 @@ function App() {
   const total = React.useMemo(() => Math.round(cart.reduce((s, i) => s + lineTotalFor(i, i.quantity), 0) * 100) / 100, [cart]);
   const dealSavings = React.useMemo(() => Math.round(cart.reduce((s, i) => s + dealSavingsFor(i, i.quantity), 0) * 100) / 100, [cart]);
   const cartCount = React.useMemo(() => cart.reduce((s, i) => s + i.quantity, 0), [cart]);
+  const bundleSavings = React.useMemo(() => applyBundles(cart, bundles).bundleSavings, [cart, bundles]);
 
   const trending = React.useMemo(() => {
     const term = deferredSearchTerm.trim().toLowerCase();
@@ -1253,25 +1345,101 @@ function App() {
       .catch(() => {});
   }, [screen]);
 
+  // ===== Push notifications (hooks — must stay above the early returns) =====
   const lastPollTimeRef = useRef(new Date().toISOString());
-  const realPushRef = useRef(false); // true once THIS device has a real FCM token on the server
+  const loadOrdersRef = useRef(null); // loadMyOrders, set where it is defined below
+  const customerVerifiedRef = useRef(''); // shopper whose token was checked with the phone this launch
 
+  // Re-read what the device really has: OS permission + whether THIS token is
+  // the one registered for the shopper on the server.
+  const refreshPushInfo = useCallback(async () => {
+    let permission = await pushPermission();
+    // Allowed by the OS but the "BlitzMall Alerts" channel muted (APK 13+ can
+    // tell) — nothing would show, so treat it as blocked.
+    if (permission === 'granted') {
+      try { const d = await deviceAlertsStatus(); if (d && d.available && d.notificationsEnabled === false) permission = 'denied'; } catch (e) {}
+    }
+    const tok = lastPushToken();
+    const registered = !!tok && registeredToken('customer') === tok;
+    setPushInfo(p => ({ ...p, permission, registered }));
+    return { permission, registered };
+  }, []);
+
+  // Silent (never prompts) shopper registration — gate open, token change,
+  // resume. verify=true asks the phone for its current token; otherwise the
+  // saved one is used. Skips the POST while the last success for this token +
+  // shopper is under 12 h old, unless force.
+  const registerCustomerPush = useCallback(async ({ token, verify = false, force = false } = {}) => {
+    const c = customerRef.current;
+    if (!c || !c.customerId || !c.token || pushTurnedOff()) return null;
+    let tok = token || (verify ? null : lastPushToken());
+    if (!tok && verify) {
+      const res = await silentPushToken();
+      tok = res.token;
+      if (!tok) { setPushInfo(p => ({ ...p, reason: res.reason })); return null; }
+    }
+    if (!tok) return null;
+    if (!force && registrationIsFresh('customer', tok, { who: c.customerId })) {
+      refreshPushInfo();
+      return { ok: true, status: 0, data: { fresh: true } };
+    }
+    const r = await sendRegistration({ fetcher: custFetch, apiUrl: API_URL, kind: 'customer', token: tok, extra: { offers: pushOffersOn() }, who: c.customerId });
+    if (r.ok) {
+      try { localStorage.setItem('blitz_push_enabled', 'true'); } catch (e) {}
+      setNotifEnabled(true);
+      setPushInfo(p => ({ ...p, reason: 'ok' }));
+    }
+    refreshPushInfo();
+    return r;
+  }, [refreshPushInfo]);
+
+  const pushGateOpen = !!customer?.customerId && !forceLockSetup && lockConfigured && !appLocked;
+  const pushGateOpenRef = useRef(pushGateOpen);
+  pushGateOpenRef.current = pushGateOpen;
+
+  // Which APK is installed (build 12+ shows banners while the app is open).
   useEffect(() => {
-    if (!notifEnabled || !customer?.customerId) return;
-    
+    let alive = true;
+    nativeBuild().then(b => { if (alive) setNativeBuildNo(b); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  // In-app feed: catches up on events while BlitzMall is open. When this device
+  // has real push that shows banners in the foreground, the pushes are the
+  // alerts — poll slowly and don't toast them a second time. Otherwise (no
+  // push, or an old APK without foreground banners) poll every 8 s and toast.
+  // Paused while locked or in the background; the cursor only moves while the
+  // shopper can see the app, so nothing is skipped.
+  // Quiet only while the phone really shows the pushes: registered AND the OS
+  // still allows notifications (blocked in settings → back to in-app toasts).
+  const noForegroundBanners = isNativeApp() && !(nativeBuildNo !== null && nativeBuildNo >= MIN_BANNER_BUILD);
+  const quietFeed = pushInfo.registered && pushInfo.permission === 'granted' && !noForegroundBanners;
+  // An old APK with real push shows pushes in the tray while the app is
+  // closed — only events that arrive while it is on screen need a toast.
+  const trayShowsClosedPushes = pushInfo.registered && pushInfo.permission === 'granted' && noForegroundBanners;
+  useEffect(() => {
+    if (!notifEnabled || !customer?.customerId || appLocked) return;
     let active = true;
-    const pollInterval = setInterval(async () => {
-      if (!active) return;
+    const phone = customer.customerId;
+    const hidden = () => { try { return !!document.hidden; } catch (e) { return false; } };
+    let onScreenSince = Date.now();
+    const onVisibility = () => { if (!hidden()) onScreenSince = Date.now(); };
+    try { document.addEventListener('visibilitychange', onVisibility); } catch (e) {}
+    const poll = async () => {
+      if (!active || hidden()) return;
       try {
-        const r = await custFetch(`${API_URL}/notifications/feed?phone=${customer.customerId}&since=${lastPollTimeRef.current}`);
+        const r = await custFetch(`${API_URL}/notifications/feed?phone=${phone}&since=${lastPollTimeRef.current}`);
         const data = await r.json();
-        if (active && Array.isArray(data) && data.length > 0) {
-          // With real push on, each event already popped up as a system
-          // banner — only advance the cursor, don't toast it a second time.
-          if (!realPushRef.current) data.forEach(item => {
-            showToast(`🔔 ${item.title} — ${item.body}`);
-            if (!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) && 'Notification' in window && Notification.permission === 'granted') {
-              try { new Notification(item.title, { body: item.body }); } catch (e) {}
+        if (!active || hidden()) return; // locked/backgrounded meanwhile — keep the cursor
+        if (Array.isArray(data) && data.length > 0) {
+          const toToast = data.filter(item =>
+            // "Deals & offers" off → no deal toasts either (order updates still show).
+            !(item.audience === 'all' && !pushOffersOn()) &&
+            !(trayShowsClosedPushes && Date.parse(item.createdAt) < onScreenSince - 5000));
+          if (!quietFeed) toToast.forEach(item => {
+            toastRef.current(`🔔 ${item.title} — ${item.body}`);
+            if (!isNativeApp() && 'Notification' in window && Notification.permission === 'granted') {
+              showWebNotification(item.title, item.body, item.screen ? { screen: item.screen } : {});
             }
           });
           const latest = data[data.length - 1];
@@ -1282,33 +1450,144 @@ function App() {
       } catch (e) {
         console.warn('Failed to poll notifications feed:', e);
       }
-    }, 8000);
-    
+    };
+    const pollInterval = setInterval(poll, quietFeed ? 60000 : 8000);
     return () => {
       active = false;
       clearInterval(pollInterval);
+      try { document.removeEventListener('visibilitychange', onVisibility); } catch (e) {}
     };
-  }, [notifEnabled, customer?.customerId]);
+  }, [notifEnabled, customer?.customerId, appLocked, quietFeed, trayShowsClosedPushes]);
 
-  // Push: ask once after sign-in (Android app) and silently refresh the token
-  // on every launch after that, unless the shopper switched notifications off.
-  // Waits until the app lock is passed, and calls through a ref because
-  // registerPushToken is defined below the lock screen's early return.
-  const registerPushRef = useRef(null);
-  const pushGateOpen = !!customer?.customerId && !forceLockSetup && lockConfigured && !appLocked;
+  // Once the app lock is passed: ask for permission once per shopper (Android
+  // app only — a browser needs a tap, so the Home card offers it there), then
+  // register silently, unless the shopper switched notifications off.
   useEffect(() => {
     if (!pushGateOpen) return;
-    let off = false;
-    try { off = localStorage.getItem('blitz_push_enabled') === 'false'; } catch (e) {}
-    if (off) return;
-    const timer = setTimeout(() => { if (registerPushRef.current) registerPushRef.current({ silent: true }); }, 1500);
+    const timer = setTimeout(async () => {
+      const c = customerRef.current;
+      if (!c || !c.customerId) return;
+      const info = await refreshPushInfo();
+      if (pushTurnedOff()) return;
+      const askedKey = 'blitz_push_asked_' + c.customerId;
+      let asked = false;
+      try { asked = localStorage.getItem(askedKey) === '1'; } catch (e) {}
+      if (isNativeApp() && !asked && info.permission === 'prompt') {
+        const res = await getPushToken({ prompt: true });
+        if (res.prompted) { try { localStorage.setItem(askedKey, '1'); } catch (e) {} }
+        customerVerifiedRef.current = c.customerId;
+        if (res.token) registerCustomerPush({ token: res.token });
+        else { setPushInfo(p => ({ ...p, reason: res.reason })); refreshPushInfo(); }
+        return;
+      }
+      // First unlock this launch (or permission just granted in phone
+      // settings): check the token with the phone. Later unlocks reuse it.
+      const verify = customerVerifiedRef.current !== c.customerId || (info.permission === 'granted' && !info.registered);
+      customerVerifiedRef.current = c.customerId;
+      registerCustomerPush({ verify });
+    }, 1500);
     return () => clearTimeout(timer);
-  }, [pushGateOpen, customer?.customerId]);
+  }, [pushGateOpen, customer?.customerId, refreshPushInfo, registerCustomerPush]);
 
-  // Tapping a push opens the relevant screen (order updates → My orders).
-  useEffect(() => onPushTap((data) => {
-    if (data && data.screen === 'orders') setScreen('orders'); // the screen effect loads the orders
+  // Staff alerts: a signed-in staff member's phone stays registered even if HQ
+  // isn't opened this launch (silent — HQ itself asks for permission).
+  useEffect(() => {
+    const timer = setTimeout(() => { registerStaffPush({ verify: true }); }, 2500);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // FCM rotated the token: re-register both sides with the new one.
+  useEffect(() => onPushTokenChange((token) => {
+    registerCustomerPush({ token });
+    registerStaffPush({ token });
+  }), [registerCustomerPush]);
+
+  // Back in the foreground: refresh the status (permission may have changed in
+  // phone settings) and re-register only if the last success is over 12 h old.
+  // The shopper side waits for the app lock (the gate effect above).
+  useEffect(() => {
+    let alive = true;
+    let handle = null;
+    const onResume = () => {
+      if (!alive) return;
+      registerStaffPush();
+      if (pushGateOpenRef.current) {
+        refreshPushInfo().then(info => {
+          if (alive) registerCustomerPush({ verify: info.permission === 'granted' && !info.registered });
+        }).catch(() => {});
+      }
+    };
+    const onVis = () => { try { if (!document.hidden) onResume(); } catch (e) {} };
+    try { document.addEventListener('visibilitychange', onVis); } catch (e) {}
+    if (isNativeApp()) {
+      import('@capacitor/app')
+        .then(({ App: CapApp }) => CapApp.addListener('appStateChange', (st) => { if (st && st.isActive) onResume(); }))
+        .then(h => { if (alive) handle = h; else { try { h.remove(); } catch (e) {} } })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+      try { document.removeEventListener('visibilitychange', onVis); } catch (e) {}
+      if (handle) { try { handle.remove(); } catch (e) {} }
+    };
+  }, [refreshPushInfo, registerCustomerPush]);
+
+  // A push arrived while the app is open. The OS banner (APK 12+ / browser) or
+  // the feed poller (older APKs) already tells the shopper — this only
+  // refreshes the order list quietly so it is current when they look.
+  useEffect(() => onPushReceived((msg) => {
+    const d = (msg && msg.data) || {};
+    if (d.screen === 'orders' && customerRef.current?.customerId && loadOrdersRef.current) loadOrdersRef.current();
   }), []);
+
+  // Tapping a push. Staff alerts (data.tab) open that HQ tab when a staff
+  // member is signed in on this device; shopper alerts open their screen once
+  // the app lock is passed.
+  const routePushTap = useCallback((data) => {
+    const d = data || {};
+    if ((d.tab || d.audience === 'staff') && readStaffSession()) {
+      try { sessionStorage.setItem('blitz_admin_tab', String(d.tab || 'orders')); } catch (e) {}
+      setIsAdmin(true);
+      return;
+    }
+    // Own keys only: ?screen=constructor must not resolve to Object.
+    const target = typeof d.screen === 'string' && Object.prototype.hasOwnProperty.call(PUSH_SCREENS, d.screen) ? PUSH_SCREENS[d.screen] : null;
+    if (!target) return;
+    setIsAdmin(false);
+    setPushScreen(target);
+  }, []);
+  useEffect(() => onPushTap(routePushTap), [routePushTap]);
+  // PC app: clicking one of the main process's alert toasts ({ tab }) works
+  // exactly like tapping a staff push.
+  useEffect(() => {
+    const desk = typeof window !== 'undefined' ? window.blitzDesktop : null;
+    if (!desk || typeof desk.onNotificationClick !== 'function') return;
+    const off = desk.onNotificationClick((p) => routePushTap({ ...((p && typeof p === 'object') ? p : {}), tab: (p && p.tab) || 'orders' }));
+    return () => { try { if (typeof off === 'function') off(); } catch (e) {} };
+  }, [routePushTap]);
+  useEffect(() => {
+    if (!pushScreen) return;
+    if (!customer?.customerId) { setPushScreen(null); return; }
+    if (forceLockSetup || !lockConfigured || appLocked) return; // wait for the unlock
+    if (pushScreen === 'home') setActiveCategory('All');
+    setScreen(pushScreen); // the screen effect loads orders / rewards
+    setPushScreen(null);
+  }, [pushScreen, customer?.customerId, forceLockSetup, lockConfigured, appLocked]);
+
+  // Keep the Settings status and the Home card honest.
+  useEffect(() => {
+    if (screen === 'settings' || screen === 'home') refreshPushInfo();
+  }, [screen, refreshPushInfo]);
+
+  // Old APK: fetch the latest APK link for the "update the app" banner.
+  const oldApk = nativeBuildNo !== null && nativeBuildNo < MIN_BANNER_BUILD;
+  useEffect(() => {
+    if (!oldApk || appInfo) return;
+    custFetch(`${API_URL}/app-info`)
+      .then(r => r.json())
+      .then(d => { if (d && d.apkUrl) setAppInfo(d); })
+      .catch(() => {});
+  }, [oldApk, appInfo]);
 
   useEffect(() => {
     if (couponInput && !appliedCoupon && total > 0) {
@@ -1350,6 +1629,7 @@ function App() {
       } catch {}
     }
   };
+  loadOrdersRef.current = loadMyOrders;
 
   // Auto-refresh orders and tracking progress
   useEffect(() => {
@@ -1421,7 +1701,7 @@ function App() {
       try { await navigator.share({ title: p.name, text, url: link }); return; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
-    window.open(`https://wa.me/?text=${encodeURIComponent(`${text}\nGet the app: ${link}`)}`, '_blank', 'noopener');
+    window.open(waShareLink(`${text}\nGet the app: ${link}`), '_blank', 'noopener');
   };
 
   const isFavorite = useCallback((id) => favorites.some(f => productId(f) === id), [favorites]);
@@ -1530,6 +1810,9 @@ function App() {
   // before the admin early-return so the hook order never changes.
   useEffect(() => {
     const onExpired = () => {
+      // Drop this device's shopper alerts before the session is cleared.
+      unregisterCustomerPush();
+      setPushInfo(p => ({ ...p, registered: false }));
       setSessionNotice('Your session ended — sign in with your PIN to continue.');
       setCustomer(null);
       setCart([]);
@@ -1776,7 +2059,13 @@ function App() {
     finally { setAuthBusy(false); }
   };
 
-  const handleLogout = () => {
+  // opts.skipPush: the caller already removed this device's push registration.
+  const handleLogout = (opts) => {
+    // Forget THIS device's shopper alerts (never the account's other devices)
+    // before the session is cleared — the request carries the current session.
+    if (!(opts && opts.skipPush === true)) unregisterCustomerPush();
+    setPushInfo(p => ({ ...p, registered: false }));
+    customerVerifiedRef.current = '';
     setCustomer(null);
     setCart([]);
     setMyOrders([]);
@@ -2089,10 +2378,11 @@ function App() {
     setIsSubmittingOrder(true);
     const finalFee = total >= 1500 || appliedCoupon?.type === 'free_delivery' || deliveryArea === 'mall' ? 0 : 150;
     const discountAmt = appliedCoupon ? appliedCoupon.discount : 0;
+    const comboSavings = Math.min(bundleSavings, Math.max(0, total - discountAmt)); // mirrors the server's bundle cap
     const walletBalance = custAccount?.walletBalance || 0;
-    const maxWalletApplicable = Math.min(walletBalance, Math.max(0, total + finalFee - discountAmt));
+    const maxWalletApplicable = Math.min(walletBalance, Math.max(0, total + finalFee - discountAmt - comboSavings));
     const appliedWalletAmt = useWalletPayment ? maxWalletApplicable : 0;
-    const finalTotal = Math.max(0, total + finalFee - discountAmt - appliedWalletAmt);
+    const finalTotal = Math.max(0, total + finalFee - discountAmt - comboSavings - appliedWalletAmt);
 
     const orderData = {
       customerId: customer.customerId,
@@ -2208,84 +2498,110 @@ function App() {
   const onUpload = (e) => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader();
     rd.onloadend = () => saveProfile({ ...(profile || {}), photo: rd.result }); rd.readAsDataURL(f); };
 
-  // ===== Push notifications =====
+  // ===== Push notifications (actions) =====
   // Real OS-level push, like other apps: the phone shows a banner in the
   // notification shade whether BlitzMall is open, in the background or closed.
-  // The token is (re)registered automatically on every launch while signed in,
-  // because FCM tokens change after reinstalls/updates. When no real token is
-  // available (permission denied, unsupported browser) the in-app feed poller
-  // below still delivers updates as toasts.
-  const registerPushToken = async ({ silent = false } = {}) => {
-    if (!customer?.customerId) { if (!silent) showToast('Sign in first to enable notifications'); return; }
-    // The automatic (silent) run may show Android's permission prompt once,
-    // right after sign-in — never again if the shopper said no.
-    let askedBefore = false;
-    try { askedBefore = localStorage.getItem('blitz_push_asked') === '1'; } catch (e) {}
-    const prompt = !silent || (isNativeApp() && !askedBefore);
-    if (prompt) { try { localStorage.setItem('blitz_push_asked', '1'); } catch (e) {} }
-    const { token, reason } = await getPushToken({ prompt });
-    if (token) {
-      try {
-        const r = await custFetch(`${API_URL}/notifications/register`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: customer.customerId, token, platform: pushPlatform() })
-        });
-        const d = await r.json();
-        if (d.success) {
-          realPushRef.current = true;
-          setNotifEnabled(true);
-          try { localStorage.setItem('blitz_push_enabled', 'true'); } catch (err) {}
-          if (!silent) showToast('🔔 Notifications enabled!');
-          return;
-        }
-      } catch (e) { console.error(e); }
-      if (!silent) showToast('Could not enable notifications — try again');
-      return;
-    }
-    realPushRef.current = false;
-    if (reason === 'denied') {
-      if (!silent) showToast('Notifications blocked — allow them for BlitzMall in your phone/browser settings');
-      return;
-    }
-    if (silent) return;
-    // No real push on this device/browser — fall back to in-app updates.
+  // The silent registration lives in the hooks above (gate open, token change,
+  // resume); these are the shopper's own taps. When no real token is available
+  // (blocked, unsupported browser) the in-app feed poller still shows updates.
+  //
+  // Turn on (Settings switch, Home card): a user tap, so the permission prompt
+  // works in browsers too.
+  const enablePush = async () => {
+    if (!customer?.customerId) { showToast(t('Sign in first to turn on notifications')); return; }
+    const { token, reason, prompted } = await getPushToken({ prompt: true });
+    if (prompted) { try { localStorage.setItem('blitz_push_asked_' + customer.customerId, '1'); } catch (e) {} }
+    // Switched on either way: with no real push the feed poller still shows updates
+    // while the app is open, and Settings shows why real alerts are missing.
+    try { localStorage.setItem('blitz_push_enabled', 'true'); } catch (e) {}
     setNotifEnabled(true);
-    try { localStorage.setItem('blitz_push_enabled', 'true'); } catch (err) {}
-    showToast("🔔 Notifications on — this browser can't get phone-style pushes, so updates show while BlitzMall is open");
+    if (token) {
+      const r = await registerCustomerPush({ token, force: true });
+      showToast(r && r.ok ? t('🔔 Notifications are on') : t("Couldn't reach BlitzMall — we'll keep trying to turn on alerts"));
+      return;
+    }
+    setPushInfo(p => ({ ...p, reason }));
+    refreshPushInfo();
+    if (reason === 'denied') {
+      showToast(isNativeApp()
+        ? t('Notifications are blocked — allow them for BlitzMall in your phone settings')
+        : t('Notifications are blocked — allow them for this site in your browser settings'));
+    } else if (reason === 'unsupported' || reason === 'not_configured') {
+      showToast(t("This browser can't get phone-style alerts, so updates show while BlitzMall is open"));
+    } else {
+      showToast(t("Couldn't turn on alerts right now — please try again"));
+    }
   };
-  registerPushRef.current = registerPushToken;
 
+  // Turn off: removes only THIS device's registration.
   const disablePush = async () => {
     setNotifEnabled(false);
-    realPushRef.current = false;
     try { localStorage.setItem('blitz_push_enabled', 'false'); } catch (e) {}
-    // Tell the server to forget this phone's tokens so pushes actually stop.
-    try {
-      await custFetch(`${API_URL}/notifications/unregister`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: customer?.customerId || '' })
-      });
-    } catch (e) {}
-    showToast('🔕 Notifications turned off');
+    await sendUnregister({ fetcher: custFetch, apiUrl: API_URL, kind: 'customer', token: lastPushToken() }).catch(() => null);
+    refreshPushInfo();
+    showToast(t('🔕 Notifications turned off'));
   };
 
-  // Fire a test push from the server to THIS device — the quickest way to
-  // confirm push delivery works on any phone, PC or browser.
+  // Settings "Not registered — tap to retry".
+  const retryPush = async () => {
+    const r = await registerCustomerPush({ verify: true, force: true });
+    if (r && r.ok) showToast(t('🔔 Notifications are on'));
+    else if (!r) enablePush(); // no token yet — ask the phone again
+    else showToast(t("Couldn't reach BlitzMall — we'll keep trying to turn on alerts"));
+  };
+
+  // "Deals & offers": the same registration, with the offers flag changed.
+  const setPushOffers = async (v) => {
+    setPushOffersState(v);
+    try { localStorage.setItem(PUSH_OFFERS_KEY, v ? 'true' : 'false'); } catch (e) {}
+    const tok = lastPushToken();
+    if (!tok || !customer?.customerId) return;
+    const r = await sendRegistration({ fetcher: custFetch, apiUrl: API_URL, kind: 'customer', token: tok, extra: { offers: v }, who: customer.customerId });
+    refreshPushInfo();
+    if (r.ok) showToast(v ? t('🏷️ You will get deals & offers') : t('Deals & offers off — you will still get order updates'));
+    else showToast(t("Couldn't save that right now — we'll keep trying"));
+  };
+
+  // Fire a test push from the server and show what really happened. If this
+  // device turns out not to be registered, register it again.
   const sendTestPush = async () => {
     if (!customer?.customerId || testPushBusy) return;
     setTestPushBusy(true);
     try {
+      const token = lastPushToken();
       const r = await custFetch(`${API_URL}/notifications/test`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: customer.customerId })
+        body: JSON.stringify({ phone: customer.customerId, ...(token ? { token } : {}) })
       });
-      const d = await r.json();
-      showToast(d && d.success ? '🔔 Test push sent — check this device!' : (d && d.error) || 'Could not send test push');
+      const d = await r.json().catch(() => ({}));
+      if (d && d.success) {
+        const msg = d.message || (typeof d.sent === 'number' ? `Sent to ${d.sent} device(s)` : 'Test notification sent');
+        const reRegister = (d.devices === 0 || d.thisDevice === false) && (!!token || isNativeApp());
+        showToast(`🔔 ${msg}${reRegister ? ' — ' + t('registering this phone again, try the test once more in a moment') : ''}`);
+        if (reRegister) registerCustomerPush({ verify: true, force: true });
+      } else {
+        showToast((d && d.error) || 'Could not send test push');
+      }
     } catch (e) {
       showToast('Could not send test push — check your connection');
     }
     setTestPushBusy(false);
   };
+
+  const dismissPushCard = () => {
+    setPushCardHidden(true);
+    try { localStorage.setItem(PUSH_CARD_KEY, String(Date.now())); } catch (e) {}
+  };
+  const dismissOldApkBanner = () => {
+    setOldApkBannerHidden(true);
+    try { localStorage.setItem(OLD_APK_BANNER_KEY, String(Date.now())); } catch (e) {}
+  };
+  // Settings sub-text: 'on' | 'blocked' | 'not_registered' | 'in_app' | 'off'.
+  const pushStatus = !notifEnabled ? 'off'
+    : pushInfo.permission === 'denied' ? 'blocked'
+    : pushInfo.registered ? 'on'
+    : (pushInfo.permission === 'unsupported' || pushInfo.reason === 'unsupported' || pushInfo.reason === 'not_configured') ? 'in_app'
+    : 'not_registered';
 
   const submitReview = async () => {
     if (!reviewStars) { alert('Please tap a star rating first'); return; }
@@ -2294,8 +2610,10 @@ function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ customerId: customer?.customerId || '', customerName: customer?.name || profile?.name || 'Customer', rating: reviewStars, message: reviewMsg })
       });
-      if ((await r.json()).success) { setReviewSent(true); }
-    } catch (e) { console.error(e); }
+      const d = await r.json().catch(() => ({}));
+      if (d.success) { setReviewSent(true); }
+      else if (r.status !== 401) alert(d.error || t('Could not send your review — try again'));
+    } catch (e) { console.error(e); alert(t('Could not send your review — check your connection')); }
   };
 
   const steps = ['pending', 'packed', 'on_the_way', 'delivered'];
@@ -2453,6 +2771,12 @@ function App() {
       .map(id => products.find(x => String(productId(x)) === id))
       .filter(Boolean)
       .slice(0, 10);
+    // Alerts not asked for yet (browsers, or the Android dialog was dismissed):
+    // offer them with a tap instead of a surprise prompt. Hidden for 7 days on ✕.
+    const showPushCard = !!customer?.customerId && pushInfo.permission === 'prompt' && !pushTurnedOff() && !pushCardHidden;
+    const showOldApkBanner = oldApk && !oldApkBannerHidden;
+    const homeNoticeStyle = { display: 'flex', alignItems: 'center', gap: 10, margin: '8px 16px', padding: '12px 14px', borderRadius: 14, background: 'var(--bg-2)', border: '1px solid var(--line)', color: 'var(--text)' };
+    const noticeCloseStyle = { background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1rem', padding: 4 };
 
     return (
       <div className="screen with-nav shop-scroll" onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd}>
@@ -2477,6 +2801,23 @@ function App() {
           <input placeholder={t('Search products…')} value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
           {searchTerm && <button onClick={() => setSearchTerm('')}>✕</button>}
         </div>
+
+        {showPushCard && (
+          <div className="push-invite-card" style={homeNoticeStyle}>
+            <span style={{ fontSize: '1.3rem' }} aria-hidden="true">🔔</span>
+            <span style={{ flex: 1, fontSize: '.85rem', fontWeight: 600 }}>{t('Get order updates & deals')}</span>
+            <button type="button" className="ui-pill primary" onClick={() => enablePush()}>{t('Turn on')}</button>
+            <button type="button" aria-label={t('Not now')} onClick={dismissPushCard} style={noticeCloseStyle}>✕</button>
+          </div>
+        )}
+        {showOldApkBanner && (
+          <div className="old-apk-banner" style={homeNoticeStyle}>
+            <span style={{ fontSize: '1.3rem' }} aria-hidden="true">⬆️</span>
+            <span style={{ flex: 1, fontSize: '.82rem', fontWeight: 600 }}>{t('Update BlitzMall to get alerts while the app is open')}</span>
+            <button type="button" className="ui-pill primary" onClick={() => { try { window.open(appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/', '_blank', 'noopener'); } catch (e) {} }}>{t('Update')}</button>
+            <button type="button" aria-label={t('Not now')} onClick={dismissOldApkBanner} style={noticeCloseStyle}>✕</button>
+          </div>
+        )}
 
         <div className="promo-banner-slider">
           <div className="promo-banner-track" style={{ transform: `translateX(-${bannerIndex * 100}%)` }}>
@@ -2943,10 +3284,11 @@ function App() {
   if (screen === 'checkout') {
     const finalFee = total >= 1500 || appliedCoupon?.type === 'free_delivery' || deliveryArea === 'mall' ? 0 : 150;
     const discountAmt = appliedCoupon ? appliedCoupon.discount : 0;
+    const comboSavings = Math.min(bundleSavings, Math.max(0, total - discountAmt)); // mirrors the server cap
     const walletBalance = custAccount?.walletBalance || 0;
-    const maxWalletApplicable = Math.min(walletBalance, Math.max(0, total + finalFee - discountAmt));
+    const maxWalletApplicable = Math.min(walletBalance, Math.max(0, total + finalFee - discountAmt - comboSavings));
     const appliedWalletAmt = useWalletPayment ? maxWalletApplicable : 0;
-    const finalTotal = Math.max(0, total + finalFee - discountAmt - appliedWalletAmt);
+    const finalTotal = Math.max(0, total + finalFee - discountAmt - comboSavings - appliedWalletAmt);
 
     return (
       <div className="screen with-nav">
@@ -3052,7 +3394,7 @@ function App() {
           )}
 
           <h3 className="section-h">{t('Payment method')}</h3>
-          <button className={`pay-opt ${payMethod === 'delivery' ? 'sel' : ''}`} onClick={() => setPayMethod('delivery')}>
+          <button type="button" role="radio" aria-checked={payMethod === 'delivery'} aria-label={t('Pay on delivery')} className={`pay-opt ${payMethod === 'delivery' ? 'sel' : ''}`} onClick={() => setPayMethod('delivery')}>
             <span>💵</span>
             <div>
               <b>{t('Pay on delivery')}</b>
@@ -3060,7 +3402,7 @@ function App() {
             </div>
             <i className="radio" />
           </button>
-          <button className={`pay-opt ${payMethod === 'mpesa' ? 'sel' : ''}`} onClick={() => setPayMethod('mpesa')}>
+          <button type="button" role="radio" aria-checked={payMethod === 'mpesa'} aria-label="M-Pesa" className={`pay-opt ${payMethod === 'mpesa' ? 'sel' : ''}`} onClick={() => setPayMethod('mpesa')}>
             <span>📱</span>
             <div>
               <b>M-Pesa</b>
@@ -3071,6 +3413,7 @@ function App() {
 
           <div className="summary">
             <div className="summary-row"><span>{t('Subtotal')}</span><b>KES {total}</b></div>{dealSavings > 0 && <div className="summary-row deal"><span>🏷️ {t('You save')}</span><b>KES {dealSavings}</b></div>}
+            {comboSavings > 0 && <div className="summary-row" style={{ color: 'var(--green)' }}><span>🧺 {t('Combo deal')}</span><b>- KES {comboSavings}</b></div>}
             <div className="summary-row"><span>{t('Delivery fee')}</span><b>KES {finalFee}</b></div>
             {discountAmt > 0 && (
               <div className="summary-row" style={{ color: 'var(--green)' }}><span>{t('Discount')}</span><b>- KES {discountAmt}</b></div>
@@ -3174,9 +3517,11 @@ function App() {
     customer, profile, saveProfile, onUpload, Avatar, AVATARS, getAvatarSrc, BlitzLogo,
     custAccount, custLoyalty, loyaltyRewards, redeemReward,
     myOrders, favorites, cartCount,
+    custFetch, API_URL, refreshAccount: loadCustLoyalty,
     go: setScreen, goBack, showToast,
     openWallet: () => { loadCustLoyalty(); setShowWalletModal(true); },
-    notifEnabled, enablePush: registerPushToken, disablePush, sendTestPush, testPushBusy,
+    notifEnabled, enablePush, disablePush, sendTestPush, testPushBusy,
+    pushStatus, retryPush, pushOffers, setPushOffers,
     lang,
     switchLanguage,
     perfMode,
@@ -3210,8 +3555,11 @@ function App() {
     shopInfo,
     signOut: handleLogout,
     signOutEverywhere: async () => {
+      // Remove this device's alerts while the session still works (logout-all
+      // ends it); never wait more than a few seconds for it.
+      await Promise.race([unregisterCustomerPush(), new Promise(resolve => setTimeout(resolve, 4000))]);
       try { await custFetch(`${API_URL}/auth/logout-all`, { method: 'POST' }); } catch (e) {}
-      handleLogout();
+      handleLogout({ skipPush: true });
       showToast('🛡️ Signed out of all devices');
     },
     exitApp,
@@ -3221,7 +3569,7 @@ function App() {
       changePin: () => setForceLockSetup(true),
     }
   };
-  const ME_SCREENS = { profile: MeScreen, rewards: RewardsScreen, settings: SettingsScreen, 'edit-profile': EditProfileScreen, about: AboutScreen };
+  const ME_SCREENS = { profile: MeScreen, debt: DebtScreen, rewards: RewardsScreen, settings: SettingsScreen, 'edit-profile': EditProfileScreen, about: AboutScreen };
   if (ME_SCREENS[screen]) {
     const Screen = ME_SCREENS[screen];
     return (
@@ -3389,9 +3737,34 @@ function App() {
             </div>
           )}
 
-          {flashSaleProducts.length === 0 && discounted.length === 0 && (
+          {flashSaleProducts.length === 0 && discounted.length === 0 && bundles.length === 0 && (
             <div className="empty-cart"><span>🎈</span><p>{t('No offers right now — check back soon!')}</p>
               <button className="btn-ghost" onClick={() => setScreen('home')}>{t('Back to shop')}</button></div>
+          )}
+
+          {bundles.length > 0 && (
+            <>
+              <div className="offer-section-title">{t('🧺 Combo deals')}</div>
+              <div style={{ padding: '0 16px', display: 'grid', gap: 10, marginBottom: 12 }}>
+                {bundles.map(b => (
+                  <div key={`bundle-${b._id}`} style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: 14 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+                      <b>{b.name}</b>
+                      <span style={{ whiteSpace: 'nowrap' }}>
+                        <span style={{ textDecoration: 'line-through', color: 'var(--muted)', fontSize: '.8rem', marginRight: 6 }}>KES {Math.round(b.normalPrice).toLocaleString('en-KE')}</span>
+                        <b style={{ color: 'var(--green)' }}>KES {Math.round(b.bundlePrice).toLocaleString('en-KE')}</b>
+                      </span>
+                    </div>
+                    <div style={{ color: 'var(--muted)', fontSize: '.82rem', marginTop: 4 }}>{(b.items || []).map(i => `${i.qty}× ${i.name}`).join(' + ')}</div>
+                    <div style={{ marginTop: 6, fontSize: '.78rem' }}>
+                      <span style={{ background: 'rgba(54,211,153,0.15)', color: 'var(--green)', borderRadius: 6, padding: '2px 8px', fontWeight: 700 }}>Save KES {Math.round(b.savings).toLocaleString('en-KE')}</span>
+                      {b.bonusPoints > 0 && <span style={{ marginLeft: 6, background: 'rgba(255,210,74,0.15)', color: 'var(--gold)', borderRadius: 6, padding: '2px 8px', fontWeight: 700 }}>+{b.bonusPoints} pts</span>}
+                    </div>
+                    <div style={{ color: 'var(--muted)', fontSize: '.72rem', marginTop: 6 }}>{t('Add all the items to your basket — the discount applies automatically at checkout.')}</div>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
 
           {flashSaleProducts.length > 0 && (
@@ -3527,7 +3900,7 @@ function App() {
   if (screen === 'referral') {
     const myCode = custAccount?.referralCode || '…';
     const refCount = custAccount?.referralCount || 0;
-    const waMsg = encodeURIComponent(`Hey! 👋 Shop at Blitz Mall and we BOTH earn bonus loyalty points. Use my referral code when signing in: ${myCode} — download the app: ${appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/'}`);
+    const waMsg = (`Hey! 👋 Shop at Blitz Mall and we BOTH earn bonus loyalty points. Use my referral code when signing in: ${myCode} — download the app: ${appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/'}`);
     return (
       <div className="screen with-nav">
         <header className="topbar"><button className="icon-btn back" onClick={goBack}>‹</button><h2 className="topbar-title">{t('Invite Friends')}</h2></header>
@@ -3544,7 +3917,7 @@ function App() {
               <span>tap to copy</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16, width: '100%' }}>
-              <a className="btn-neon" style={{ textAlign: 'center', textDecoration: 'none', color: '#000' }} href={`https://wa.me/?text=${waMsg}`} target="_blank" rel="noreferrer">{t('💬 Share on WhatsApp')}</a>
+              <a className="btn-neon" style={{ textAlign: 'center', textDecoration: 'none', color: '#000' }} href={waShareLink(waMsg)} target="_blank" rel="noreferrer">{t('💬 Share on WhatsApp')}</a>
               <button className="btn-ghost" onClick={() => { navigator.clipboard.writeText(myCode); showToast('Code copied!'); }}>{t('📋 Copy my code')}</button>
             </div>
             <div className="referral-stats">

@@ -3,15 +3,12 @@
 // nightly closing report and product-review moderation.
 // `api` is { API_URL, authGet, authPost, authPut, authDelete } from Admin.jsx.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { waLink } from './whatsapp';
 
 const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-KE');
 const when = (d) => (d ? new Date(d).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) : '');
 const json = async (r) => r.json().catch(() => ({}));
-const waLink = (phone, msg) => {
-  let p = String(phone || '').replace(/[^0-9]/g, '');
-  if (p.startsWith('0')) p = '254' + p.slice(1);
-  return 'https://wa.me/' + p + '?text=' + encodeURIComponent(msg);
-};
 
 // ===== INVENTORY FORM: selling unit, deals, supplier, tax =====
 export function ProductSellingFields({ form, setForm, suppliers = [] }) {
@@ -32,6 +29,9 @@ export function ProductSellingFields({ form, setForm, suppliers = [] }) {
             <input type="number" step="0.05" min="0.05" value={form.qtyStep ?? ''} placeholder="0.25" onChange={e => setForm(s => ({ ...s, qtyStep: e.target.value }))} />
           </label>
         )}
+        <label>Re-order at
+          <input type="number" min="0" step="1" value={form.reorderLevel ?? ''} placeholder="default" title="Warn and suggest a restock once stock drops to this many. Leave blank for the shop default." onChange={e => setForm(s => ({ ...s, reorderLevel: e.target.value }))} />
+        </label>
         <label>Supplier
           <select value={form.supplierId || ''} onChange={e => setForm(s => ({ ...s, supplierId: e.target.value }))}>
             <option value="">— none —</option>
@@ -58,6 +58,303 @@ export function ProductSellingFields({ form, setForm, suppliers = [] }) {
             </div>
           ))}
           {deals.length < 5 && <button type="button" className="blitz-admin-btn small" onClick={() => setForm(s => ({ ...s, bulkDeals: [...deals, { qty: '', price: '' }] }))}>+ Add deal</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===== WHATSAPP: receipts / status updates + outbox =====
+export function WhatsAppCard({ api }) {
+  const { API_URL, authGet, authPut } = api;
+  const [s, setS] = useState(null);
+  const [outbox, setOutbox] = useState([]);
+  const [showOut, setShowOut] = useState(false);
+
+  const load = useCallback(async () => {
+    try { const r = await authGet(`${API_URL}/admin/whatsapp/settings`); const d = await json(r); if (r.ok) setS(d); } catch (e) {}
+  }, [API_URL, authGet]);
+  useEffect(() => { load(); }, [load]);
+  const loadOutbox = async () => { try { const r = await authGet(`${API_URL}/admin/whatsapp/outbox`); const d = await json(r); setOutbox(Array.isArray(d) ? d : []); } catch (e) {} };
+
+  const save = async (patch) => {
+    const next = { ...s, ...patch };
+    setS(next);
+    try { await authPut(`${API_URL}/admin/whatsapp/settings`, next); } catch (e) {}
+  };
+
+  if (!s) return null;
+  return (
+    <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: 14, marginBottom: 16, maxWidth: 640 }}>
+      <div className="blitz-admin-row-between"><h3 style={{ margin: 0, fontSize: '.95rem', fontFamily: 'Unbounded, sans-serif', color: '#25D366' }}>💬 WhatsApp updates</h3></div>
+      {!s.available && <p className="blitz-admin-muted" style={{ fontSize: '.8rem', marginTop: 6 }}>Not connected yet — set WHATSAPP_TOKEN & WHATSAPP_PHONE_ID on the server to send live. {s.mock ? 'Test server: messages are recorded, not sent.' : ''}</p>}
+      {s.available && s.mock && <p className="blitz-admin-muted" style={{ fontSize: '.8rem', marginTop: 6 }}>Test server — messages are recorded in the outbox, not actually sent.</p>}
+      {s.liveCredentials && !s.mock && s.templates && (!s.templates.receipt || !s.templates.status) && (
+        <p style={{ fontSize: '.8rem', marginTop: 6, color: 'var(--gold)' }}>⚠️ WhatsApp only lets a shop send free text to customers who messaged it in the last 24 hours. Add the approved {!s.templates.receipt ? 'receipt' : ''}{!s.templates.receipt && !s.templates.status ? ' and ' : ''}{!s.templates.status ? 'status' : ''} template so everyone else gets their messages too.</p>
+      )}
+      <label className="blitz-admin-row-between" style={{ marginTop: 10, cursor: 'pointer' }}><span>Send order receipts & updates on WhatsApp</span>
+        <input type="checkbox" checked={!!s.enabled} onChange={e => save({ enabled: e.target.checked })} />
+      </label>
+      {s.enabled && (
+        <>
+          <label className="blitz-admin-row-between" style={{ marginTop: 8, cursor: 'pointer' }}><span className="blitz-admin-muted" style={{ fontSize: '.85rem' }}>Receipt when an order is placed</span>
+            <input type="checkbox" checked={!!s.sendReceipts} onChange={e => save({ sendReceipts: e.target.checked })} />
+          </label>
+          <label className="blitz-admin-row-between" style={{ marginTop: 6, cursor: 'pointer' }}><span className="blitz-admin-muted" style={{ fontSize: '.85rem' }}>Update on “on the way” / “delivered”</span>
+            <input type="checkbox" checked={!!s.sendStatus} onChange={e => save({ sendStatus: e.target.checked })} />
+          </label>
+        </>
+      )}
+      <div style={{ marginTop: 10 }}>
+        <button className="blitz-admin-btn small" onClick={() => { const n = !showOut; setShowOut(n); if (n) loadOutbox(); }}>{showOut ? 'Hide' : 'Show'} recent messages</button>
+        {showOut && (
+          <div className="blitz-admin-list" style={{ marginTop: 8 }}>
+            {outbox.length === 0 ? <p className="blitz-admin-empty">Nothing sent yet.</p> : outbox.map((m, i) => (
+              <div className="cr-row" key={i}><div className="cr-info"><b>{m.to}</b><span className="blitz-admin-muted" style={{ whiteSpace: 'pre-wrap', fontFamily: 'system-ui, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif' }}>{m.text}</span><span className="cr-date">{when(m.createdAt)}{m.mock ? ' · recorded (test)' : ` · ${m.status || (m.ok ? 'sent' : 'failed')}`}{m.via === 'template' ? ' · template' : ''}</span>{m.error && <span style={{ color: '#ff6b6b', fontSize: '.75rem' }}>{m.error}</span>}</div></div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ===== INSIGHTS: repeat-customer rate, peak hours, profit by product =====
+export function InsightsCard({ api }) {
+  const { API_URL, authGet } = api;
+  const [data, setData] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [days, setDays] = useState(30);
+  const load = useCallback(async () => {
+    try { const r = await authGet(`${API_URL}/admin/insights?days=${days}`); const d = await json(r); if (r.ok) setData(d); } catch (e) {}
+  }, [API_URL, authGet, days]);
+  useEffect(() => { if (open) load(); }, [open, load]);
+
+  const chartTip = { background: 'var(--bg-2)', border: '1px solid var(--line)', borderRadius: 8, color: 'var(--text)', fontSize: 12 };
+  const peakHour = data && data.hours ? data.hours.reduce((m, h) => h.count > m.count ? h : m, { hour: 0, count: 0 }) : null;
+
+  return (
+    <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: 14, marginBottom: 14 }}>
+      <div className="blitz-admin-row-between" style={{ cursor: 'pointer' }} onClick={() => setOpen(o => !o)}>
+        <h3 style={{ margin: 0, fontSize: '.95rem', fontFamily: 'Unbounded, sans-serif', color: 'var(--gold)' }}>📈 Insights</h3>
+        <button className="blitz-admin-btn small" onClick={(e) => { e.stopPropagation(); setOpen(o => !o); }}>{open ? 'Hide' : 'Show'}</button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+            <label className="blitz-admin-muted" style={{ fontSize: '.8rem' }}>Last
+              <select value={days} onChange={e => setDays(parseInt(e.target.value, 10))} style={{ marginLeft: 6 }}>
+                <option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option>
+              </select>
+            </label>
+            <button className="blitz-admin-btn small" onClick={load}>↻ Refresh</button>
+          </div>
+          {!data ? <p className="blitz-admin-empty">Loading…</p> : (
+            <>
+              <div className="rec-cards" style={{ marginBottom: 12 }}>
+                <div className="rec-card"><span>Repeat customers</span><b>{data.repeatRate}%</b><small>{data.repeatBuyers} of {data.buyers} buyers</small></div>
+                {peakHour && <div className="rec-card"><span>Busiest hour</span><b>{String(peakHour.hour).padStart(2, '0')}:00</b><small>{peakHour.count} transactions</small></div>}
+              </div>
+
+              <div className="blitz-admin-muted" style={{ fontSize: '.8rem', margin: '4px 0' }}>Busiest hours of the day</div>
+              <ResponsiveContainer width="100%" height={160}>
+                <BarChart data={data.hours}>
+                  <XAxis dataKey="hour" tick={{ fill: 'var(--muted)', fontSize: 10 }} interval={2} />
+                  <YAxis tick={{ fill: 'var(--muted)', fontSize: 10 }} width={24} />
+                  <Tooltip contentStyle={chartTip} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                  <Bar dataKey="count" radius={[3, 3, 0, 0]}>{data.hours.map((h, i) => <Cell key={i} fill={peakHour && h.hour === peakHour.hour ? '#ff7a1a' : '#ffd24a'} />)}</Bar>
+                </BarChart>
+              </ResponsiveContainer>
+
+              <div className="blitz-admin-muted" style={{ fontSize: '.8rem', margin: '10px 0 4px' }}>Top earners (profit)</div>
+              <ResponsiveContainer width="100%" height={Math.max(120, (data.topProfit || []).length * 28)}>
+                <BarChart data={data.topProfit} layout="vertical" margin={{ left: 10 }}>
+                  <XAxis type="number" tick={{ fill: 'var(--muted)', fontSize: 10 }} />
+                  <YAxis type="category" dataKey="name" tick={{ fill: 'var(--muted)', fontSize: 10 }} width={110} />
+                  <Tooltip contentStyle={chartTip} cursor={{ fill: 'rgba(255,255,255,0.04)' }} formatter={(v) => money(v)} />
+                  <Bar dataKey="profit" fill="#36d399" radius={[0, 3, 3, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+
+              <div className="blitz-admin-muted" style={{ fontSize: '.8rem', margin: '10px 0 4px' }}>Slow movers (least sold, still in stock)</div>
+              <div className="blitz-admin-list">
+                {(data.slowMovers || []).length === 0 ? <p className="blitz-admin-empty">Nothing stale — everything's moving.</p> :
+                  data.slowMovers.map((p, i) => (
+                    <div className="cr-row" key={i}><div className="cr-info"><b>{p.name}</b><span className="blitz-admin-muted">{p.sold} sold · {p.stock} in stock</span></div></div>
+                  ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===== M-PESA RECONCILIATION: payments vs what they paid for =====
+export function MpesaReconcileCard({ api }) {
+  const { API_URL, authGet, authPost } = api;
+  const [data, setData] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [days, setDays] = useState(14);
+  const [busy, setBusy] = useState('');
+
+  const load = useCallback(async () => {
+    try { const r = await authGet(`${API_URL}/admin/mpesa/reconcile?days=${days}`); const d = await json(r); if (r.ok) setData(d); } catch (e) {}
+  }, [API_URL, authGet, days]);
+  useEffect(() => { if (open) load(); }, [open, load]);
+
+  const reverify = async (id) => {
+    setBusy(id);
+    try { await authPost(`${API_URL}/admin/mpesa/reconcile/${id}/verify`, {}); await load(); } catch (e) {}
+    setBusy('');
+  };
+
+  const s = data && data.summary;
+  const issues = data ? data.rows.filter(r => r.issue) : [];
+  const pill = (txt, color) => <span style={{ background: color + '22', color, border: `1px solid ${color}`, borderRadius: 6, padding: '1px 7px', fontSize: '.7rem', fontWeight: 700 }}>{txt}</span>;
+
+  return (
+    <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: 14, marginBottom: 14 }}>
+      <div className="blitz-admin-row-between" style={{ cursor: 'pointer' }} onClick={() => setOpen(o => !o)}>
+        <h3 style={{ margin: 0, fontSize: '.95rem', fontFamily: 'Unbounded, sans-serif', color: 'var(--gold)' }}>📲 M-Pesa reconciliation</h3>
+        <button className="blitz-admin-btn small" onClick={(e) => { e.stopPropagation(); setOpen(o => !o); }}>{open ? 'Hide' : 'Show'}</button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+            <label className="blitz-admin-muted" style={{ fontSize: '.8rem' }}>Last
+              <select value={days} onChange={e => setDays(parseInt(e.target.value, 10))} style={{ marginLeft: 6 }}>
+                <option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option><option value={90}>90 days</option>
+              </select>
+            </label>
+            <button className="blitz-admin-btn small" onClick={load}>↻ Refresh</button>
+          </div>
+          {!s ? <p className="blitz-admin-empty">Loading…</p> : (
+            <>
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: '.85rem', marginBottom: 10 }}>
+                <span>✅ {s.confirmed} confirmed ({money(s.confirmedValue)})</span>
+                <span>❌ {s.failed} failed</span>
+                <span>⏳ {s.pending} pending</span>
+                {s.stuck > 0 && pill(`${s.stuck} stuck`, '#ff7a1a')}
+                {s.issues > 0 && pill(`${s.issues} to review`, '#ff2d2d')}
+              </div>
+              {issues.length === 0 ? (
+                <p className="blitz-admin-muted" style={{ fontSize: '.82rem' }}>No mismatches or stuck payments. 🎉</p>
+              ) : (
+                <div className="blitz-admin-list">
+                  {issues.map(r => (
+                    <div className="cr-row" key={r.checkoutRequestId}>
+                      <div className="cr-info">
+                        <b>{money(r.amount)} · {r.purpose}</b>
+                        <span className="blitz-admin-muted">{r.phone || ''} · {r.issue}{r.orderId ? ` · order paid ${money(r.orderPaid)}/${money(r.orderTotal)}` : ''}</span>
+                        <span className="cr-date">{when(r.createdAt)} · {r.resultDesc || r.status}{r.mock ? ' · (test)' : ''}</span>
+                      </div>
+                      <div className="cr-actions">
+                        <button className="cr-paid" disabled={busy === r.checkoutRequestId} onClick={() => reverify(r.checkoutRequestId)}>{busy === r.checkoutRequestId ? '…' : 'Re-verify'}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===== BUNDLES: cross-product combo deals =====
+export function BundlesTab({ api }) {
+  const { API_URL, authGet, authPost, authPut, authDelete } = api;
+  const [bundles, setBundles] = useState([]);
+  const [products, setProducts] = useState([]);
+  const blank = { name: '', items: [{ productId: '', qty: 1 }, { productId: '', qty: 1 }], priceType: 'fixed', value: '', bonusPoints: '', expiresAt: '' };
+  const [form, setForm] = useState(blank);
+  const [editingId, setEditingId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    try { const r = await authGet(`${API_URL}/admin/bundles`); const d = await json(r); setBundles(Array.isArray(d) ? d : []); } catch (e) { setBundles([]); }
+    try { const r = await authGet(`${API_URL}/products`); const d = await json(r); setProducts(Array.isArray(d) ? d : (d.products || [])); } catch (e) {}
+  }, [API_URL, authGet]);
+  useEffect(() => { load(); }, [load]);
+
+  const pname = (id) => { const p = products.find(x => String(x._id) === String(id)); return p ? p.name : '?'; };
+  const setItem = (i, k, v) => setForm(s => ({ ...s, items: s.items.map((it, j) => j === i ? { ...it, [k]: v } : it) }));
+  const reset = () => { setForm(blank); setEditingId(null); setErr(''); };
+
+  const save = async (e) => {
+    e.preventDefault();
+    setErr(''); setBusy(true);
+    const body = {
+      name: form.name, priceType: form.priceType, value: parseFloat(form.value) || 0,
+      bonusPoints: parseInt(form.bonusPoints, 10) || 0, expiresAt: form.expiresAt || null,
+      items: form.items.filter(i => i.productId).map(i => ({ productId: i.productId, qty: parseInt(i.qty, 10) || 1 }))
+    };
+    try {
+      const r = editingId ? await authPut(`${API_URL}/admin/bundles/${editingId}`, body) : await authPost(`${API_URL}/admin/bundles`, body);
+      const d = await json(r);
+      if (r.ok && d.success) { reset(); load(); } else setErr(d.error || 'Could not save bundle');
+    } catch (e2) { setErr('Could not save bundle'); }
+    setBusy(false);
+  };
+  const edit = (b) => { setEditingId(b._id); setForm({ name: b.name || '', items: (b.items || []).map(i => ({ productId: i.productId, qty: i.qty })), priceType: b.priceType || 'fixed', value: b.value ?? '', bonusPoints: b.bonusPoints ?? '', expiresAt: b.expiresAt ? new Date(b.expiresAt).toISOString().slice(0, 10) : '' }); window.scrollTo(0, 0); };
+  const toggle = async (b) => { await authPut(`${API_URL}/admin/bundles/${b._id}`, { ...b, active: !b.active }); load(); };
+  const del = async (b) => { if (!window.confirm(`Delete bundle "${b.name}"?`)) return; await authDelete(`${API_URL}/admin/bundles/${b._id}`); load(); };
+
+  return (
+    <div className="blitz-admin-body">
+      <h2>🧺 Combo deals</h2>
+      <p className="blitz-admin-muted" style={{ fontSize: '.85rem', marginBottom: 12 }}>Bundle different products for a special price (e.g. “Bread + Milk for KES 100”), with optional bonus points. Applied automatically at checkout when a shopper has all the items.</p>
+
+      <form className="cr-form" onSubmit={save} style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
+        <input value={form.name} onChange={e => setForm(s => ({ ...s, name: e.target.value }))} placeholder="Bundle name (e.g. Breakfast combo)" required />
+        {form.items.map((it, i) => (
+          <div key={i} style={{ display: 'flex', gap: 6 }}>
+            <select value={it.productId} onChange={e => setItem(i, 'productId', e.target.value)} style={{ flex: 1 }}>
+              <option value="">— choose product —</option>
+              {products.map(p => <option key={p._id} value={p._id}>{p.name} (KES {p.price})</option>)}
+            </select>
+            <input type="number" min="1" value={it.qty} onChange={e => setItem(i, 'qty', e.target.value)} style={{ width: 60 }} title="Quantity" />
+            {form.items.length > 2 && <button type="button" className="pos-void" onClick={() => setForm(s => ({ ...s, items: s.items.filter((_, j) => j !== i) }))}>✕</button>}
+          </div>
+        ))}
+        <button type="button" className="blitz-admin-btn small" onClick={() => setForm(s => ({ ...s, items: [...s.items, { productId: '', qty: 1 }] }))}>+ Add product</button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <select value={form.priceType} onChange={e => setForm(s => ({ ...s, priceType: e.target.value }))}>
+            <option value="fixed">Fixed set price (KES)</option>
+            <option value="percent">% off the set</option>
+          </select>
+          <input type="number" min="0" value={form.value} onChange={e => setForm(s => ({ ...s, value: e.target.value }))} placeholder={form.priceType === 'fixed' ? 'Set price' : '% off'} required />
+          <input type="number" min="0" value={form.bonusPoints} onChange={e => setForm(s => ({ ...s, bonusPoints: e.target.value }))} placeholder="Bonus pts (optional)" />
+          <input type="date" value={form.expiresAt} onChange={e => setForm(s => ({ ...s, expiresAt: e.target.value }))} title="Expires (optional)" />
+        </div>
+        {err && <div style={{ color: 'var(--red)', fontSize: '.82rem' }}>{err}</div>}
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="blitz-admin-btn small" type="submit" disabled={busy}>{editingId ? 'Save changes' : 'Create bundle'}</button>
+          {editingId && <button type="button" className="blitz-admin-btn small" onClick={reset}>Cancel</button>}
+        </div>
+      </form>
+
+      {bundles.length === 0 ? <p className="blitz-admin-empty">No combo deals yet.</p> : (
+        <div className="blitz-admin-list">
+          {bundles.map(b => (
+            <div className="cr-row" key={b._id} style={{ opacity: b.active ? 1 : 0.55 }}>
+              <div className="cr-info">
+                <b>{b.name} {b.active ? '' : '(off)'}</b>
+                <span className="blitz-admin-muted">{(b.items || []).map(i => `${i.qty}× ${i.name || pname(i.productId)}`).join(' + ')}</span>
+                <span className="cr-date">{money(b.normalPrice)} → <b style={{ color: 'var(--green)' }}>{money(b.bundlePrice)}</b> · save {money(b.savings)}{b.bonusPoints ? ` · +${b.bonusPoints} pts` : ''}{b.expiresAt ? ` · till ${when(b.expiresAt).split(',')[0]}` : ''}</span>
+              </div>
+              <div className="cr-actions">
+                <button className="cr-paid" onClick={() => toggle(b)}>{b.active ? 'Turn off' : 'Turn on'}</button>
+                <button className="cr-paid" onClick={() => edit(b)}>Edit</button>
+                <button className="pos-void" onClick={() => del(b)}>delete</button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -511,7 +808,7 @@ export function DailyReportCard({ api, user }) {
         <>
           <div className="ax-kpis">
             <div><small>Sales</small><b>{money(r.revenue)}</b><span>{r.count} txns</span></div>
-            <div><small>Cash / M-Pesa</small><b>{money(r.cash)}</b><span>{money(r.mpesa)}</span></div>
+            <div><small>Cash / M-Pesa</small><b>{money(r.cash)}</b><span>{money(r.mpesa)}{r.airtel > 0 ? ` · Airtel ${money(r.airtel)}` : ''}</span></div>
             <div><small>Profit</small><b>{money(r.profit)}</b><span>net {money(r.net)}</span></div>
             <div><small>Online orders</small><b>{r.orderCount}</b><span>{r.pendingOrders} pending</span></div>
           </div>
@@ -650,6 +947,32 @@ export function CustomersTab({ api }) {
     setSelected(null); setDetail(null); load(q.trim());
   };
 
+  // Data Protection Act requests made in person or by phone.
+  const exportData = async (phone) => {
+    try {
+      const r = await api.authGet(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/export');
+      const d = await json(r);
+      if (!r.ok) { alert(d.error || 'Failed'); return; }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a'); a.href = url; a.download = `customer-${phone}-data.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { alert('Network error'); }
+  };
+  const eraseData = async (phone, name) => {
+    const out = await api.askReauth({
+      title: `Erase ${name || phone}'s personal data?`,
+      message: 'For a data-protection request. Their account, points, vouchers, chats and messages are deleted for good (no backup copy). Orders and sales stay for tax, but without their name, number or address. Wallet cash, debts and open orders must be settled first.',
+      confirmLabel: 'Erase for good',
+      run: (creds) => api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/erase', creds)
+    });
+    if (!out) return;
+    const d = out.data;
+    if (!d.success) { alert(d.error || 'Failed'); return; }
+    alert('✅ Personal data erased. Their old orders now show as "Deleted customer".');
+    setSelected(null); setDetail(null); load(q.trim());
+  };
+
   const S = detail && detail.security ? detail.security : {};
   return (
     <div className="blitz-admin-body">
@@ -718,6 +1041,10 @@ export function CustomersTab({ api }) {
                   <button className="blitz-admin-btn small" onClick={() => resetPin(detail.phone, detail.name)}>Reset PIN (recover account)</button>
                   {!detail.isOwner && <button className="blitz-admin-btn small" onClick={() => makeOwner(detail.phone, detail.name)}>👑 Make this my owner account</button>}
                   <button className="pos-void" onClick={() => deleteOne(detail.phone, detail.name)}>🗑️ Delete this customer</button>
+                </div>
+                <div className="ax-actions">
+                  <button className="blitz-admin-btn small" onClick={() => exportData(detail.phone)}>📄 Download their data</button>
+                  {!detail.isOwner && <button className="pos-void" onClick={() => eraseData(detail.phone, detail.name)}>🧹 Erase personal data (data request)</button>}
                 </div>
                 <p className="blitz-admin-muted" style={{ fontSize: '.72rem' }}>Resets the PIN only — you never see it. Confirm it's really them first (ask their security question). Money, points and orders stay safe.</p>
               </div>

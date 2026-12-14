@@ -69,6 +69,21 @@ function consumeHiddenRelaunch() {
   try { fs.unlinkSync(hiddenRelaunchFlag()); return true; } catch (e) { return false; }
 }
 
+// "Open when Windows starts" launches with --hidden: BlitzMall comes up in
+// the tray (alerts flowing) without throwing a window at whoever signs in.
+const LOGIN_ARGS = ['--hidden'];
+const launchedHidden = process.argv.includes('--hidden');
+function isOpenAtLogin() {
+  try {
+    // Entries written by older builds have no --hidden argument — count both.
+    return !!(app.getLoginItemSettings({ args: LOGIN_ARGS }).openAtLogin || app.getLoginItemSettings().openAtLogin);
+  } catch (e) { return false; }
+}
+function setOpenAtLogin(on) {
+  try { app.setLoginItemSettings({ openAtLogin: !!on, args: LOGIN_ARGS }); } catch (e) { /* unsupported platform */ }
+  return isOpenAtLogin();
+}
+
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
@@ -150,7 +165,9 @@ function createWindow({ hidden = false } = {}) {
 
   win.setMenuBarVisibility(false);
   mainWindow = win;
-  if (saved.maximized) win.maximize();
+  // maximize() also SHOWS a hidden window, so a tray start (--hidden or a
+  // hidden update relaunch) maximizes only once the window is first shown.
+  if (saved.maximized) { if (hidden) win.once('show', () => win.maximize()); else win.maximize(); }
   trackWindowState(win);
   attachContextMenu(win);
 
@@ -271,12 +288,31 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMainWindow());
+  // A second copy started by Windows sign-in (--hidden) stays quiet; one
+  // started by the user brings the window up.
+  app.on('second-instance', (_event, argv) => {
+    if (!(Array.isArray(argv) && argv.includes('--hidden'))) showMainWindow();
+  });
 }
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return; // a second copy — it is quitting
-  createWindow({ hidden: consumeHiddenRelaunch() });
+  // Always consume the relaunch flag, even when --hidden already says so.
+  const relaunchedHidden = consumeHiddenRelaunch();
+  const startHidden = launchedHidden || relaunchedHidden;
+  createWindow({ hidden: startHidden });
+
+  // First run: open with Windows, straight into the tray, so a PC restart
+  // never quietly stops new-order and stock alerts. Packaged app only (a dev
+  // run would register electron.exe). A PC upgrading from an older build keeps
+  // its owner's choice: an entry that is on moves to the tray start, one that
+  // was switched off stays off. The flag stays set, so later changes in
+  // Settings or the tray menu are respected.
+  if (app.isPackaged && !loadPrefs().loginItemDefaulted) {
+    const ranBefore = [windowStatePath(), notifStatePath()].some(f => { try { return fs.existsSync(f); } catch (e) { return false; } });
+    if (!ranBefore || isOpenAtLogin()) setOpenAtLogin(true);
+    savePrefs({ loginItemDefaulted: true });
+  }
 
   // Harden the auto-updater. Two gotchas fixed here:
   //  1) checkForUpdatesAndNotify() fails silently on network errors or GitHub
@@ -463,13 +499,12 @@ app.whenReady().then(() => {
     platform: process.platform,
     electron: process.versions.electron
   }));
-  ipcMain.handle('app:getOpenAtLogin', async () => {
-    try { return !!app.getLoginItemSettings().openAtLogin; } catch (e) { return false; }
-  });
+  ipcMain.handle('app:getOpenAtLogin', async () => isOpenAtLogin());
   ipcMain.handle('app:setOpenAtLogin', async (_evt, on) => {
-    try { app.setLoginItemSettings({ openAtLogin: !!on }); } catch (e) { /* unsupported platform */ }
+    savePrefs({ loginItemDefaulted: true });
+    const now = setOpenAtLogin(on);
     refreshTrayMenu();
-    try { return !!app.getLoginItemSettings().openAtLogin; } catch (e) { return false; }
+    return now;
   });
   ipcMain.handle('app:getCloseToTray', async () => !!loadPrefs().closeToTray);
   ipcMain.handle('app:setCloseToTray', async (_evt, on) => {
@@ -479,7 +514,6 @@ app.whenReady().then(() => {
   });
 
   // ===== System tray =====
-  const isOpenAtLogin = () => { try { return !!app.getLoginItemSettings().openAtLogin; } catch (e) { return false; } };
   function refreshTrayMenu() {
     if (!tray) return;
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -489,7 +523,7 @@ app.whenReady().then(() => {
       { label: 'Keep running when closed', type: 'checkbox', checked: !!loadPrefs().closeToTray,
         click: (item) => { savePrefs({ closeToTray: item.checked }); } },
       { label: 'Open when Windows starts', type: 'checkbox', checked: isOpenAtLogin(),
-        click: (item) => { try { app.setLoginItemSettings({ openAtLogin: item.checked }); } catch (e) {} } },
+        click: (item) => { savePrefs({ loginItemDefaulted: true }); setOpenAtLogin(item.checked); } },
       { type: 'separator' },
       { label: 'Quit BlitzMall', click: () => { isQuitting = true; app.quit(); } }
     ]));
@@ -504,6 +538,8 @@ app.whenReady().then(() => {
     tray = null; // no tray on this desktop — closing the window simply quits
     console.error('[tray] unavailable:', e && e.message);
   }
+  // Started hidden but there is no tray to reopen it from: show the window.
+  if (startHidden && !tray) showMainWindow();
 
   installUpdateNow = ({ hidden = false } = {}) => {
     try {
@@ -537,16 +573,79 @@ app.on('before-quit', () => { isQuitting = true; });
 // events (new orders, admin broadcasts). Polling — not a WebSocket — because
 // the Render server sleeps when idle; polling wakes it and survives sleep.
 const NOTIF_FEED_URL = 'https://blitzmall-backend.onrender.com/api/notifications/feed';
-let notifSince = null; // null => prime the cursor on the first poll (no backlog toasts)
-const shownNotifIds = new Set(); // in-session dedup so a failed cursor save can't re-toast
+const NOTIF_OVERLAP_MS = 60 * 1000; // re-read the last minute: an event saved a moment late is still caught
+const NOTIF_IDS_KEPT = 300;         // ids remembered so the overlap never toasts anything twice
+const NOTIF_PAGE = 100;             // the feed returns at most this many events per poll
+let notifStateLoaded = false;
+let notifSince = null;   // newest event time seen (server clock), saved in notif-feed.json
+let notifIds = [];       // ids already toasted, oldest first (saved in notif-feed.json)
+let shownNotifIds = new Set();
+let notifPrimed = true;  // false on a fresh install: the first poll only marks what is there as seen
+let notifOverlap = true; // re-read the last minute on each poll (see NOTIF_OVERLAP_MS)
+let notifLastPageFull = false; // the last poll returned a full page: page straight on, no overlap
+let notifLegacyCutoff = null;  // upgrade from the ids-less state file: events up to here were already toasted
+let notifLoadCursor = null;    // fresh install: events after this time are new and get toasted
+let notifCatchUp = true; // the first poll after start-up (or a long gap) collapses the backlog
+let notifLastOkAt = 0;
+let notifPolling = false;
+// Electron drops a toast's click handler if the Notification object is
+// garbage-collected, so the newest few are kept referenced.
+const liveToasts = [];
 
-function showNativeToast(title, body, { silent = false } = {}) {
+const notifStatePath = () => path.join(app.getPath('userData'), 'notif-feed.json');
+function loadNotifState() {
+  let st = null;
+  try { st = JSON.parse(fs.readFileSync(notifStatePath(), 'utf8')); } catch (e) { st = null; }
+  const since = st && typeof st.since === 'string' && !isNaN(Date.parse(st.since)) ? st.since : null;
+  notifIds = st && Array.isArray(st.ids) ? st.ids.filter(k => typeof k === 'string').slice(-NOTIF_IDS_KEPT) : [];
+  shownNotifIds = new Set(notifIds);
+  if (since) {
+    notifSince = since;
+    // An older build saved only the cursor, so what it toasted isn't in `ids`:
+    // anything up to that cursor is remembered as seen, never toasted again.
+    if (!Array.isArray(st.ids)) notifLegacyCutoff = Date.parse(since);
+  } else {
+    // Fresh install: start from now and toast nothing that came before.
+    notifSince = new Date().toISOString();
+    notifLoadCursor = Date.parse(notifSince);
+    notifPrimed = false;
+  }
+}
+function saveNotifState() {
+  try { fs.writeFileSync(notifStatePath(), JSON.stringify({ since: notifSince, ids: notifIds })); } catch (e) {}
+}
+function rememberNotifId(key) {
+  if (shownNotifIds.has(key)) return;
+  shownNotifIds.add(key);
+  notifIds.push(key);
+  if (notifIds.length > NOTIF_IDS_KEPT) {
+    for (const old of notifIds.splice(0, notifIds.length - NOTIF_IDS_KEPT)) shownNotifIds.delete(old);
+  }
+}
+
+// A toast click opens HQ on the matching tab: the renderer (preload's
+// blitzDesktop.onNotificationClick) switches to it like a phone push tap.
+function openFromToast(tab) {
+  showMainWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const send = () => {
+    try { if (!win.isDestroyed()) win.webContents.send('notif:click', { tab: String(tab || 'orders') }); } catch (e) {}
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+  else send();
+}
+
+function showNativeToast(title, body, { silent = false, tab = null } = {}) {
   try {
     const { Notification } = require('electron');
     if (Notification.isSupported()) {
       const n = new Notification({ title: String(title || 'BlitzMall'), body: String(body || ''), silent, icon: iconPath });
-      n.on('click', showMainWindow); // clicking a toast opens the app
+      // Clicking a toast opens the app (on the alert's tab when it has one).
+      n.on('click', () => { if (tab) openFromToast(tab); else showMainWindow(); });
       n.show();
+      liveToasts.push(n);
+      if (liveToasts.length > 30) liveToasts.shift();
     }
     // Blink the taskbar button so an alert is not missed behind other windows.
     if (!silent && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isFocused()) {
@@ -555,37 +654,93 @@ function showNativeToast(title, body, { silent = false } = {}) {
   } catch (e) { console.error('[notif] toast failed:', e && e.message); }
 }
 
+// "🛒 New Order ×3 · 🚨 Out of stock" — what a collapsed backlog contained.
+function summarizeBacklog(items) {
+  const counts = new Map();
+  for (const it of items) {
+    const t = String((it && it.title) || 'BlitzMall');
+    counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  const parts = [...counts.entries()].slice(0, 3).map(([t, n]) => (n > 1 ? `${t} ×${n}` : t));
+  if (counts.size > 3) parts.push('more');
+  return parts.join(' · ') || 'Open BlitzMall to see them.';
+}
+
 const pollNotifications = async () => {
+  if (notifPolling) return; // a slow (waking) server must not stack polls
+  notifPolling = true;
   try {
-    const statePath = path.join(app.getPath('userData'), 'notif-feed.json');
-    if (notifSince === null) {
-      // First poll: start from the saved cursor (if any), otherwise from now —
-      // never toast a backlog of events that happened while the app was closed.
-      try {
-        const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        notifSince = (st && st.since) || new Date().toISOString();
-      } catch (e) { notifSince = new Date().toISOString(); }
-    }
-    const url = `${NOTIF_FEED_URL}?admin=1&since=${encodeURIComponent(notifSince)}`;
-    const r = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!r.ok) return;
-    const items = await r.json();
-    if (!Array.isArray(items) || !items.length) return;
-    let newest = notifSince;
+    if (!notifStateLoaded) { loadNotifState(); notifStateLoaded = true; }
+    // Back after a long gap (PC asleep, offline)? Collapse the backlog like after a restart.
+    if (notifLastOkAt && Date.now() - notifLastOkAt > 5 * 60 * 1000) notifCatchUp = true;
+    // After a full page, read straight on from the cursor: re-reading the
+    // overlap could return the same 100 already-seen events forever.
+    const back = notifOverlap && !notifLastPageFull ? NOTIF_OVERLAP_MS : 0;
+    const from = new Date(Date.parse(notifSince) - back).toISOString();
+    const url = `${NOTIF_FEED_URL}?admin=1&since=${encodeURIComponent(from)}`;
+    // A stalled request must not hold up every later poll (they are single-flight).
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25 * 1000);
+    let r, items;
+    try {
+      r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+      if (!r.ok) return;
+      items = await r.json();
+    } finally { clearTimeout(timer); }
+    if (!Array.isArray(items)) return;
+    notifLastOkAt = Date.now();
+    notifLastPageFull = items.length >= NOTIF_PAGE;
+    let newest = '';
+    const fresh = [];
     for (const it of items) {
-      const ts = it && it.createdAt ? new Date(it.createdAt).toISOString() : null;
+      if (!it) continue;
+      const t = Date.parse(it.createdAt);
+      const ts = Number.isFinite(t) ? new Date(t).toISOString() : null;
       if (ts && ts > newest) newest = ts;
-      if (!it || it.audience === 'customer') continue; // customer pushes belong on phones
-      const key = it.id || `${it.title}|${it.body}|${it.createdAt}`;
+      if (it.audience === 'customer') continue; // customer pushes belong on phones
+      const key = String(it.id || `${it.title}|${it.body}|${it.createdAt}`);
       if (shownNotifIds.has(key)) continue;
-      shownNotifIds.add(key);
-      showNativeToast(it.title, it.body);
+      rememberNotifId(key);
+      if (notifLegacyCutoff !== null && Number.isFinite(t) && t <= notifLegacyCutoff) continue; // the old build showed it
+      fresh.push(it);
     }
-    if (newest !== notifSince) {
-      notifSince = newest;
-      try { fs.writeFileSync(statePath, JSON.stringify({ since: notifSince })); } catch (e) {}
+    if (notifLegacyCutoff !== null && Date.parse(notifSince) - notifLegacyCutoff > NOTIF_OVERLAP_MS) notifLegacyCutoff = null;
+    const prevSince = notifSince;
+    if (!notifPrimed) {
+      // Fresh install: what is already in the feed happened before this PC was
+      // watching — remember it, toast nothing. Take the cursor from the
+      // server's clock so a PC clock running fast or slow can't skip events.
+      notifPrimed = true;
+      const serverNow = Date.parse(r.headers.get('x-server-time') || '');
+      const base = Number.isFinite(serverNow) ? new Date(serverNow).toISOString() : notifSince;
+      notifSince = newest > base ? newest : base;
+      // ...except what arrived after the app started watching (the first polls
+      // may have failed while offline): those are real new alerts.
+      for (const it of fresh) {
+        const t = Date.parse(it.createdAt);
+        if (notifLoadCursor !== null && Number.isFinite(t) && t > notifLoadCursor) showNativeToast(it.title, it.body, { tab: it.tab || 'orders' });
+      }
+      notifLoadCursor = null;
+    } else {
+      if (newest > notifSince) notifSince = newest;
+      if (notifCatchUp && fresh.length > 3) {
+        // Many alerts while the app was closed: one summary + the newest one,
+        // not a wall of toasts.
+        const latest = fresh[fresh.length - 1];
+        const tabs = new Set(fresh.map(it => it.tab || 'orders'));
+        showNativeToast(`${fresh.length} alerts while BlitzMall was closed`, summarizeBacklog(fresh),
+          { tab: tabs.size === 1 ? [...tabs][0] : 'orders' });
+        showNativeToast(latest.title, latest.body, { silent: true, tab: latest.tab || 'orders' });
+      } else {
+        for (const it of fresh) showNativeToast(it.title, it.body, { tab: it.tab || 'orders' });
+      }
     }
-  } catch (e) { /* server asleep or offline — retry next tick */ }
+    // A full page means more backlog is waiting — keep collapsing until caught up.
+    notifCatchUp = items.length >= NOTIF_PAGE;
+    if (notifSince !== prevSince || fresh.length) saveNotifState();
+  } catch (e) { /* server asleep or offline — retry next tick */ } finally {
+    notifPolling = false;
+  }
 };
 setTimeout(pollNotifications, 15 * 1000);
 setInterval(pollNotifications, 20 * 1000);

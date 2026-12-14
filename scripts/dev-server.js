@@ -34,6 +34,7 @@ const DEV_DIR = path.join(ROOT, '.dev');
 const DB_NAME = 'blitzmall_dev';
 const LOCAL_MONGO = `mongodb://127.0.0.1:27017/${DB_NAME}`;
 const LIVE_API = 'https://blitzmall-backend.onrender.com/api';
+const OFFLINE_FILE = path.join(DEV_DIR, 'dev_db.json');
 const PORT = process.env.PORT || '5000';
 const args = new Set(process.argv.slice(2));
 
@@ -98,29 +99,12 @@ const toDoc = (item, ObjectId) => {
   return doc;
 };
 
-// Returns true when MongoDB on this PC is reachable (and the copy is done).
-async function prepareDevDatabase() {
-  let MongoClient, ObjectId;
-  try { ({ MongoClient, ObjectId } = require('mongodb')); } catch (e) {
-    console.error('❌ Backend packages are missing. Run `npm install` in this folder and try again.');
-    process.exit(1);
-  }
-  const client = new MongoClient(LOCAL_MONGO, { serverSelectionTimeoutMS: 2500 });
+// First run: copy the live public catalogue into an empty dev database (works
+// the same on MongoDB and on the JSON-file fallback).
+async function seedCatalogue(db, ObjectId) {
+  const products = db.collection('products');
+  if (args.has('--no-seed') || await products.countDocuments() > 0) return;
   try {
-    await client.connect();
-  } catch (e) {
-    console.warn('⚠️ MongoDB is not running on this PC — using the file database .dev/dev_db.json (starts empty).');
-    return false;
-  }
-  try {
-    const db = client.db(DB_NAME);
-    if (args.has('--reset')) {
-      await db.dropDatabase();
-      console.log(`🧹 Wiped the ${DB_NAME} database`);
-    }
-    const products = db.collection('products');
-    if (args.has('--no-seed') || await products.countDocuments() > 0) return true;
-
     console.log('📥 Copying the live catalogue (products + banners) into the dev database…');
     const [liveProducts, liveBanners] = await Promise.all([
       fetchJson(`${LIVE_API}/products`),
@@ -134,9 +118,40 @@ async function prepareDevDatabase() {
       await banners.insertMany(liveBanners.map(b => toDoc(b, ObjectId)));
     }
     console.log(`✅ Copied ${liveProducts.length || 0} products and ${liveBanners.length || 0} banners (no cost prices — set them in HQ if you need profit reports)`);
-    return true;
   } catch (e) {
     console.warn('⚠️ Could not copy the live catalogue (offline?) — the dev shop starts empty:', e.message);
+  }
+}
+
+// MongoDB on this PC when it's running (database blitzmall_dev), otherwise the
+// JSON file in .dev/ — the server makes the same choice when it starts.
+async function prepareDevDatabase() {
+  let MongoClient, ObjectId;
+  try { ({ MongoClient, ObjectId } = require('mongodb')); } catch (e) {
+    console.error('❌ Backend packages are missing. Run `npm install` in this folder and try again.');
+    process.exit(1);
+  }
+  const client = new MongoClient(LOCAL_MONGO, { serverSelectionTimeoutMS: 2500 });
+  try {
+    await client.connect();
+  } catch (e) {
+    console.warn('⚠️ MongoDB is not running on this PC — using the file database .dev/dev_db.json instead.');
+    console.warn('   (To use MongoDB: start the "MongoDB" service in Windows Services, then restart this.)');
+    if (args.has('--reset')) {
+      try { fs.rmSync(OFFLINE_FILE, { force: true }); console.log('🧹 Wiped the dev file database'); } catch (err) { /* nothing to wipe */ }
+    }
+    fs.mkdirSync(DEV_DIR, { recursive: true });
+    const { createFileDb } = require(path.join(ROOT, 'lib', 'mockdb'));
+    await seedCatalogue(createFileDb(OFFLINE_FILE), ObjectId);
+    return false;
+  }
+  try {
+    const db = client.db(DB_NAME);
+    if (args.has('--reset')) {
+      await db.dropDatabase();
+      console.log(`🧹 Wiped the ${DB_NAME} database`);
+    }
+    await seedCatalogue(db, ObjectId);
     return true;
   } finally {
     await client.close().catch(() => {});
@@ -190,7 +205,7 @@ async function main() {
     DB_NAME,
     MONGODB_URI: LOCAL_MONGO,
     ALLOW_OFFLINE_DB: 'true',
-    OFFLINE_DB_FILE: path.join(DEV_DIR, 'dev_db.json'),
+    OFFLINE_DB_FILE: OFFLINE_FILE,
     JWT_SECRET: secrets.JWT_SECRET,
     MFA_ENCRYPTION_KEY: secrets.MFA_ENCRYPTION_KEY,
     MPESA_CALLBACK_SECRET: '',

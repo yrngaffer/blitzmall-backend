@@ -1,4 +1,11 @@
 const request = require('supertest');
+const { ObjectId } = require('mongodb');
+// A sale id comes back as text in JSON. Real MongoDB stores it as an ObjectId,
+// the offline mock as a string, so look it up both ways.
+const findSale = async (id) => {
+  const sales = db().collection('sales');
+  return (await sales.findOne({ _id: id })) || (ObjectId.isValid(id) ? await sales.findOne({ _id: new ObjectId(id) }) : null);
+};
 
 // Regression tests for the October 2026 security audit. Each block replays an
 // attack that worked before the fix and asserts it no longer does. Runs on the
@@ -202,7 +209,7 @@ describe('Till (POS) fraud controls', () => {
     const pid = await createProduct({ price: 300 });
     const r = await request(app).post('/api/admin/sales').set(cashier.auth()).send({ items: [{ productId: pid, name: 'x', price: 1, qty: 1 }], paymentMethod: 'cash' });
     expect(r.body.success).toBe(true);
-    const sale = await db().collection('sales').findOne({ _id: r.body.saleId });
+    const sale = await findSale(r.body.saleId);
     expect(sale.priceOverrides).toBe(1);
     expect(sale.items[0].priceOverride.catalogPrice).toBe(300);
     expect((await auditEntries('sale_price_override')).some(a => a.details.includes(String(r.body.saleId)))).toBe(true);
@@ -228,7 +235,7 @@ describe('Till (POS) fraud controls', () => {
     const branchCashier = await staff('cashier', ['sales']);
     await db().collection('users').updateOne({ username: branchCashier.username }, { $set: { branchId: 'branch-A' } });
     const r = await request(app).post('/api/admin/sales').set(branchCashier.auth()).send({ items: [{ name: 'Loose', price: 50, qty: 1 }], paymentMethod: 'cash', branchId: 'branch-B' });
-    const sale = await db().collection('sales').findOne({ _id: r.body.saleId });
+    const sale = await findSale(r.body.saleId);
     expect(sale.branchId).toBe('branch-A');
   });
 });

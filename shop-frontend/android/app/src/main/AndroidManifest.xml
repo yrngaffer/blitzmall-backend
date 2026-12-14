@@ -14,6 +14,15 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="blitzmall_alerts" />
+        <!-- Status-bar icon + tint for pushes drawn by Firebase (app closed) and
+             by the push plugin (app open). Android shows small icons as a white
+             mask, so the full-colour launcher icon would be a grey square. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_blitzmall" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/colorPrimary" />
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:name=".MainActivity"
@@ -46,4 +55,21 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- App lock: fingerprint / biometric unlock (androidx.biometric BiometricPrompt). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- No REQUEST_IGNORE_BATTERY_OPTIMIZATIONS on purpose (Play policy): the
+         DeviceAlerts plugin only opens the settings screens for the user. -->
+
+    <!-- Android 11+ hides other apps unless they are listed here. These are the
+         phone makers' "auto-start" / battery managers that DeviceAlertsPlugin
+         opens so the user can let BlitzMall receive alerts after swipe-away. -->
+    <queries>
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.transsion.phonemaster" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.oneplus.security" />
+    </queries>
 </manifest>

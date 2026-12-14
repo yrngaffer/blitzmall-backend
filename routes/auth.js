@@ -179,10 +179,14 @@ module.exports = function register(app) {
     res.json({ success: true, customerId: req.customerPhone, name: (cust && cust.name) || '' });
   });
 
-  // "Sign out of all devices" — every existing customer token stops working.
+  // "Sign out of all devices" — every existing customer token stops working,
+  // and those devices stop receiving this account's pushes (a lost phone
+  // would otherwise keep showing order and wallet alerts). Staff push rows
+  // that share a phone's token are left alone.
   app.post('/api/auth/logout-all', authenticateCustomer, async (req, res) => {
     try {
       await col.customers.updateMany({ phone: req.customerPhone }, { $inc: { tokenVersion: 1 } });
+      await col.notification_tokens.deleteMany({ phone: req.customerPhone, role: { $ne: 'staff' } });
       res.json({ success: true });
     } catch (e) { console.error('logout-all failed:', e); res.status(500).json({ error: 'Failed' }); }
   });

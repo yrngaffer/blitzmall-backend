@@ -7,9 +7,12 @@ const { autoFetchProductImage, isMobileUA, searchProductImages, upgradeImagesFor
 const { searchImagesLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep, sendPushToAll } = require('../lib/notifications');
 const { applyPricingRules } = require('../lib/pricing');
+const { announceFlashSale, announceHappyHour } = require('../lib/deals');
 const { sanitizeUnitFields } = require('../lib/units');
 const { TAX_CATEGORIES } = require('../lib/etims');
 const { sendJsonCached } = require('../lib/util');
+// Stock transfers name the main shop (products with no branchId) as "main".
+const TRANSFER_MAIN = 'main';
 const crypto = require('crypto');
 const imageTag = (image) => {
   const s = Array.isArray(image) ? image.join('|') : (image || '');
@@ -21,6 +24,12 @@ const extraProductFields = (b = {}) => {
   const out = sanitizeUnitFields(b);
   if (b.supplierId !== undefined) out.supplierId = b.supplierId ? String(b.supplierId).slice(0, 24) : null;
   if (b.taxCategory !== undefined) out.taxCategory = TAX_CATEGORIES[b.taxCategory] ? b.taxCategory : null;
+  // Per-product re-order level: warn / suggest a restock once stock falls to
+  // this many units. Blank (null) falls back to the shop-wide default.
+  if (b.reorderLevel !== undefined) {
+    const n = parseFloat(b.reorderLevel);
+    out.reorderLevel = b.reorderLevel === '' || b.reorderLevel === null || !(n >= 0) ? null : Math.min(100000, Math.round(n * 100) / 100);
+  }
   return out;
 };
 // Shoppers never see cost prices or internal alert markers.
@@ -222,7 +231,7 @@ module.exports = function register(app) {
       };
       const r = await col.banners.insertOne(banner);
       // "Offers arrival" — every customer device hears about a new live offer.
-      sendPushToAll('🚀 New offer!', `${banner.title}${banner.text ? ' — ' + banner.text : ''}`);
+      sendPushToAll('🚀 New offer!', `${banner.title}${banner.text ? ' — ' + banner.text : ''}`, { screen: 'offers' });
       res.json({ success: true, bannerId: r.insertedId });
     } catch (err) {
       res.status(500).json({ error: 'Failed to create banner' });
@@ -250,7 +259,7 @@ module.exports = function register(app) {
       // fix) would spam customers.
       if (active === true) {
         const banner = await col.banners.findOne({ _id: new ObjectId(id) });
-        if (banner && banner.active) sendPushToAll('🚀 New offer!', `${banner.title}${banner.text ? ' — ' + banner.text : ''}`);
+        if (banner && banner.active) sendPushToAll('🚀 New offer!', `${banner.title}${banner.text ? ' — ' + banner.text : ''}`, { screen: 'offers' });
       }
       res.json({ success: true, message: 'Banner updated successfully!' });
     } catch (err) {
@@ -286,21 +295,30 @@ module.exports = function register(app) {
       if (flashSale) {
         const duration = Math.min(24 * 30, Math.max(0.25, parseFloat(durationHours) || 24)); // default 24 hours, max 30 days
         u.flashSaleExpires = new Date(Date.now() + duration * 60 * 60 * 1000);
+        u.flashSaleStartedAt = new Date(); // lets the "last chance" push skip short sales
       } else {
         u.flashSaleExpires = null;
+      }
+
+      // Was a sale already running (and announced)? Then this is an edit or an
+      // extension, not a new deal — customers aren't told about it again.
+      const before = flashSale ? await col.products.findOne({ _id: new ObjectId(productId) }) : null;
+      const wasRunning = !!(before && before.flashSale && before.flashSaleExpires && new Date(before.flashSaleExpires) > new Date()
+        && before.flashAnnouncedFor === new Date(before.flashSaleExpires).toISOString()); // THIS sale was announced, not an older one
+      if (wasRunning) {
+        u.flashAnnouncedFor = u.flashSaleExpires.toISOString();
+        if (before.flashSaleStartedAt) u.flashSaleStartedAt = before.flashSaleStartedAt;
       }
 
       const r = await col.products.updateOne({ _id: new ObjectId(productId) }, { $set: u });
       if (!r.matchedCount) return res.status(404).json({ error: 'Product not found' });
       auditLog(req, 'flash_sale_set', `Product ${productId}: ${flashSale ? `${u.flashSaleDiscount}% off until ${u.flashSaleExpires.toISOString()}` : 'flash sale off'}`);
       productCache.del('all_products');
-      // Turning a flash sale ON announces it to every customer device.
-      if (flashSale) {
+      // Turning a flash sale ON announces it to every customer device — once
+      // per sale, only while it's in stock, with the real time left.
+      if (flashSale && !wasRunning) {
         const product = await col.products.findOne({ _id: new ObjectId(productId) });
-        if (product) {
-          const disc = Math.round((u.flashSaleDiscount || 0) * 100) / 100;
-          sendPushToAll('🔥 Flash sale!', `${product.name} — ${disc}% off for ${parseFloat(durationHours) || 24}h. Hurry!`);
-        }
+        if (product) announceFlashSale(product);
       }
       res.json({ success: true, message: 'Flash sale updated!' });
     } catch (err) {
@@ -337,6 +355,10 @@ module.exports = function register(app) {
       };
       await col.pricing_rules.insertOne(rule);
       await logAction(req.user.userId, req.user.username, 'CREATE_PRICING_RULE', `Created rule ${name} (${type})`, req.user.branchId);
+      productCache.del('all_products'); // shoppers see the new prices now, not in 5 minutes
+      // A happy hour that is already on right now is announced straight away
+      // (once per day; otherwise the scheduler announces it when it starts).
+      if (rule.type === 'happy_hour' && rule.active) announceHappyHour(rule);
       res.json({ success: true });
     } catch (e) {
       console.error('Failed to save rule:', e);
@@ -358,6 +380,12 @@ module.exports = function register(app) {
       if (update.active !== undefined) update.active = !!update.active;
       await col.pricing_rules.updateOne({ _id: new ObjectId(req.params.id) }, { $set: update });
       await logAction(req.user.userId, req.user.username, 'UPDATE_PRICING_RULE', `Updated rule ${req.params.id}`, req.user.branchId);
+      productCache.del('all_products');
+      // Switching a happy hour on mid-window announces it (once per day).
+      if (update.active === true) {
+        const rule = await col.pricing_rules.findOne({ _id: new ObjectId(req.params.id) });
+        if (rule) announceHappyHour(rule);
+      }
       res.json({ success: true });
     } catch (e) {
       console.error('API error:', e);
@@ -370,6 +398,7 @@ module.exports = function register(app) {
     try {
       await col.pricing_rules.deleteOne({ _id: new ObjectId(req.params.id) });
       await logAction(req.user.userId, req.user.username, 'DELETE_PRICING_RULE', `Deleted rule ${req.params.id}`, req.user.branchId);
+      productCache.del('all_products');
       res.json({ success: true });
     } catch (e) {
       console.error('API error:', e);
@@ -394,12 +423,18 @@ module.exports = function register(app) {
     if (!fromBranchId || !toBranchId || !Array.isArray(items) || !items.length || items.length > 200) {
       return res.status(400).json({ error: 'Invalid transfer details' });
     }
+    if (String(fromBranchId) === String(toBranchId)) return res.status(400).json({ error: 'Source and destination must be different' });
     // Whole positive quantities of real product ids only: a NaN or negative
     // qty would corrupt both branches' stock when the transfer completes.
     const cleanItems = items.map(it => ({ productId: String((it && it.productId) || ''), qty: parseInt(it && it.qty, 10) }));
     if (cleanItems.some(it => !ObjectId.isValid(it.productId) || !(it.qty > 0 && it.qty <= 100000))) {
       return res.status(400).json({ error: 'Each transfer line needs a product and a positive quantity' });
     }
+    // Keep the product name on each line so the transfer history stays
+    // readable (the client's own name field is never trusted).
+    const named = await col.products.find({ _id: { $in: cleanItems.map(it => new ObjectId(it.productId)) } }).toArray();
+    const nameOf = new Map(named.map(p => [String(p._id), p.name]));
+    for (const it of cleanItems) it.name = nameOf.get(it.productId) || 'Deleted product';
     try {
       const transfer = {
         fromBranchId: String(fromBranchId).slice(0, 40),
@@ -409,9 +444,9 @@ module.exports = function register(app) {
         createdAt: new Date(),
         createdBy: req.user.username
       };
-      await col.stock_transfers.insertOne(transfer);
+      const created = await col.stock_transfers.insertOne(transfer);
       await logAction(req.user.userId, req.user.username, 'TRANSFER_CREATE', `Created transfer from ${fromBranchId} to ${toBranchId}`, req.user.branchId);
-      res.json({ success: true });
+      res.json({ success: true, transferId: created.insertedId });
     } catch (e) {
       console.error('API error:', e);
       res.status(500).json({ error: 'Failed' });
@@ -424,6 +459,19 @@ module.exports = function register(app) {
       const transfer = await col.stock_transfers.findOne({ _id: new ObjectId(req.params.id) });
       if (!transfer) return res.status(404).json({ error: 'Transfer not found' });
       if (transfer.status === 'completed') return res.status(400).json({ error: 'Already completed' });
+      // "main" = the main shop, whose products carry no branchId.
+      const toBranch = transfer.toBranchId === TRANSFER_MAIN ? null : transfer.toBranchId;
+      // Check every line before moving anything: the source must still hold
+      // the stock, or a transfer would drive it negative.
+      const short = [];
+      for (const it of transfer.items) {
+        const qty = parseInt(it.qty, 10);
+        if (!(qty > 0) || !ObjectId.isValid(it.productId)) continue;
+        const prod = await col.products.findOne({ _id: new ObjectId(it.productId) });
+        if (!prod) short.push(`a deleted product`);
+        else if (typeof prod.stock === 'number' && prod.stock < qty) short.push(`${prod.name} (has ${prod.stock}, transfer ${qty})`);
+      }
+      if (short.length) return res.status(400).json({ error: `Not enough stock to transfer: ${short.join(', ')}` });
 
       // Claim the transfer first so two clicks can't move the stock twice.
       const claim = await col.stock_transfers.updateOne({ _id: transfer._id, status: { $ne: 'completed' } }, { $set: { status: 'completed', completedAt: new Date() } });
@@ -433,14 +481,14 @@ module.exports = function register(app) {
         if (!(qty > 0) || !ObjectId.isValid(it.productId)) continue; // old malformed line — skip rather than corrupt stock
         const prod = await col.products.findOne({ _id: new ObjectId(it.productId) });
         if (prod) {
-          const targetProd = await col.products.findOne({ name: prod.name, branchId: transfer.toBranchId });
+          const targetProd = await col.products.findOne({ name: prod.name, branchId: toBranch, _id: { $ne: prod._id } });
           if (targetProd) {
             await col.products.updateOne({ _id: targetProd._id }, { $inc: { stock: qty } });
           } else {
             const { _id, ...cleanProd } = prod;
             await col.products.insertOne({
               ...cleanProd,
-              branchId: transfer.toBranchId,
+              branchId: toBranch,
               stock: qty
             });
           }
@@ -449,6 +497,7 @@ module.exports = function register(app) {
       }
 
       await logAction(req.user.userId, req.user.username, 'TRANSFER_COMPLETE', `Completed transfer ${transfer._id}`, req.user.branchId);
+      productCache.del('all_products'); // stock moved
       res.json({ success: true });
     } catch (err) {
       console.error(err);

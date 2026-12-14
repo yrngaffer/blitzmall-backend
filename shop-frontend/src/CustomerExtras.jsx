@@ -145,6 +145,8 @@ export function ProductReviews({ api, productId, signedIn, showToast }) {
       const d = await r.json();
       if (d.success) { showToast && showToast(t('Thanks for your review!')); load(); }
       else showToast && showToast(d.error || t('Could not save your review'));
+    } catch (e) {
+      showToast && showToast(t('Could not save your review'));
     } finally { setBusy(false); }
   };
 

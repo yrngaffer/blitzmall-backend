@@ -6,6 +6,12 @@ import reportWebVitals from './reportWebVitals';
 import ErrorBoundary from './ErrorBoundary';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { downloadVerifiedBundle } from './otaUpdate';
+import { initPush } from './push';
+
+// Start listening for notification taps / token changes before the app renders,
+// so a tap that launched a killed app is kept until the app is ready for it.
+// Never asks for permission.
+initPush();
 
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(

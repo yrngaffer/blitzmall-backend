@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './Admin.css';
-import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab } from './AdminExtras';
+import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
 import AdminSettings from './screens/AdminSettings';
 import { useReauth } from './components/SettingsKit';
-import { getPushToken, onPushTap, pushPlatform } from './push';
+import { getPushToken, onPushTap, sendRegistration, sendUnregister, lastPushToken, registeredToken, registeredAt } from './push';
 import LockScreen from './LockScreen';
 import { isLockEnabled, onAppBackground, biometricCapability, hasPin, disableLock } from './appLock';
 import { cacheProducts, getCachedProducts, queueSale, syncQueuedSales, getPendingCount, onOnline, onOffline } from './offline';
@@ -13,6 +13,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { CLOUD_API_URL, getDefaultApiUrl, localServerApiUrl } from './apiUrl';
+import { waLink, fitWhatsAppText } from './whatsapp';
 
 const API_URL = getDefaultApiUrl();
 // "Local Server (Development)" only works while `node server.js` runs on this
@@ -22,7 +23,7 @@ const LOCAL_SERVER_HOST = (() => { try { return new URL(API_URL).host; } catch (
 const LOCAL_SERVER_DOWN_MSG = `Can't reach the local server (${LOCAL_SERVER_HOST}) — is it running? Switch to Cloud on the login screen.`;
 // fetch() rejects with a TypeError when nothing answers at the address.
 const isUnreachable = (e) => USING_LOCAL_SERVER && (e instanceof TypeError || (e && e.serverUnreachable));
-const BLANK = { name: '', category: '', barcode: '', buyingPrice: '', price: '', stock: '', description: '', image: null, expiryDate: '' , unit: 'pcs', soldLoose: false, qtyStep: '', bulkDeals: [], supplierId: '', taxCategory: '' };
+const BLANK = { name: '', category: '', barcode: '', buyingPrice: '', price: '', stock: '', description: '', image: null, expiryDate: '' , unit: 'pcs', soldLoose: false, qtyStep: '', bulkDeals: [], supplierId: '', taxCategory: '', reorderLevel: '' };
 
 // Record types the owner can wipe from the 🗑️ Delete tab (users & branches are
 // intentionally not here — they're never bulk-deleted). Keys match the server's
@@ -52,6 +53,27 @@ const authHeaders = () => {
   try { token = localStorage.getItem('bm_token') || sessionStorage.getItem('bm_token'); } catch (e) { token = sessionStorage.getItem('bm_token'); }
   return token ? { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 };
+// The Windows desktop app (Electron). Its main process polls the alert feed
+// and shows the Windows toasts itself — there is no web push on the PC.
+const isDesktopApp = () => typeof window !== 'undefined' && !!window.blitzDesktop;
+
+// Tabs a staff push tap / PC toast click may open, and only when this user can
+// see them — the same rule as visibleTabs in the render (owners see every tab,
+// everyone else Settings plus the tabs in their permissions).
+const ADMIN_TAB_IDS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'banners', 'customers', 'loyalty', 'staff', 'branches', 'notify', 'deliveries', 'suppliers', 'stocktake', 'tax', 'wipe', 'settings'];
+const canOpenTab = (u, id) => !!u && typeof id === 'string' && ADMIN_TAB_IDS.includes(id)
+  && (u.role === 'owner' || id === 'settings' || (Array.isArray(u.permissions) && u.permissions.includes(id)));
+// App.jsx leaves the tab a staff push / toast asked for in sessionStorage
+// before it switches to HQ (also from a killed app).
+const ADMIN_TAB_KEY = 'blitz_admin_tab';
+const peekRequestedTab = () => { try { return sessionStorage.getItem(ADMIN_TAB_KEY); } catch (e) { return null; } };
+const clearRequestedTab = () => { try { sessionStorage.removeItem(ADMIN_TAB_KEY); } catch (e) {} };
+
+// fetch() for the push helpers with this staff session's auth. Pass headers
+// to pin them (logout clears the session before its unregister is sent).
+const staffFetcher = (fixedHeaders) => (url, init) =>
+  fetch(url, { ...init, headers: { ...(fixedHeaders || authHeaders()), ...(init && init.headers) } });
+
 const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' });
 const stars = (n) => '★'.repeat(Math.max(0,n)) + '☆'.repeat(Math.max(0,5-n));
 const fmt = (d) => d ? new Date(d).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' }) : '';
@@ -364,6 +386,13 @@ function Admin({ onExit }) {
   const [adminLockCapReady, setAdminLockCapReady] = useState(false);
   const [forceAdminLockSetup, setForceAdminLockSetup] = useState(false);
 
+  // Shop contact details for WhatsApp receipts (public, no login needed).
+  useEffect(() => {
+    let alive = true;
+    fetch(API_URL + '/shop-info').then(r => r.json()).then(d => { if (alive && d && d.name) setShopInfo(d); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
   // Probe this device's fingerprint capability once a staff member is logged in.
   useEffect(() => {
     if (!loggedIn) return;
@@ -402,8 +431,16 @@ function Admin({ onExit }) {
   const [setupUsername, setSetupUsername] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupName, setSetupName] = useState('');
-  const [tab, setTab] = useState('sales');
-  
+  // Opened from a staff push / PC toast: start on the tab it asked for (the
+  // effect further down clears the request once a signed-in user has it).
+  const [tab, setTab] = useState(() => {
+    try {
+      const wanted = peekRequestedTab();
+      if (wanted && canOpenTab(JSON.parse(localStorage.getItem('bm_user') || 'null'), wanted)) return wanted;
+    } catch (e) {}
+    return 'sales';
+  });
+
   // Banner CMS States
   const [banners, setBanners] = useState([]);
   const [bannerTitle, setBannerTitle] = useState('');
@@ -432,6 +469,8 @@ function Admin({ onExit }) {
   const [lastChange, setLastChange] = useState(null);
   const [custPhone, setCustPhone] = useState('');
   const [receipt, setReceipt] = useState(null);
+  // Shop name / phone / location for WhatsApp receipts (public /api/shop-info).
+  const [shopInfo, setShopInfo] = useState({ name: 'Blitz Mall', phone: '', location: '' });
   const [stkCheckoutId, setStkCheckoutId] = useState(null);
   const [stkStatus, setStkStatus] = useState('idle'); // idle | waiting | confirmed | failed
   // The local test server fakes M-Pesa: no prompt reaches the phone and the sale
@@ -477,6 +516,10 @@ function Admin({ onExit }) {
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [notifyResult, setNotifyResult] = useState('');
   const [pushStatus, setPushStatus] = useState(null);
+  // Staff push on THIS device (see the STAFF PUSH effect below).
+  const [staffPushRegistered, setStaffPushRegistered] = useState(false);
+  const [staffPushReason, setStaffPushReason] = useState(null);
+  const [staffPushTry, setStaffPushTry] = useState(0); // bump to register again
   const [muted, setMuted] = useState(false);
 
   // Live push-setup status for the 📣 Notify tab (public endpoint, no auth needed).
@@ -518,6 +561,7 @@ function Admin({ onExit }) {
   const [couponMin, setCouponMin] = useState('');
   const [couponExpiry, setCouponExpiry] = useState('');
   const [couponMaxUses, setCouponMaxUses] = useState('');
+  const [couponAnnounce, setCouponAnnounce] = useState(false); // push the new code to customers (opt-in)
   const [notifGranted, setNotifGranted] = useState(false);
   const [branches, setBranches] = useState([]);
   const [activeBranchId, setActiveBranchId] = useState(null);
@@ -605,6 +649,7 @@ function Admin({ onExit }) {
   const prevOut = useRef(new Set());
   const prevBranchId = useRef(null);
   const notifSent = useRef(new Set());
+  const alertsSeededRef = useRef(false); // first stock-alert load seeds notifSent
   const prevOrderCount = useRef(0);
   // JSON fingerprints of the last polled data. Guards prevent the 15s polling
   // loop from re-rendering the entire dashboard when nothing actually changed
@@ -745,6 +790,10 @@ function Admin({ onExit }) {
   const authPost = (url, body) => authFetch(url, { method: 'POST', body: JSON.stringify(body) });
   const authPut = (url, body) => authFetch(url, { method: 'PUT', body: JSON.stringify(body) });
   const authDelete = (url, body) => authFetch(url, body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) });
+  // Tell the user why an action didn't go through instead of silently doing
+  // nothing (a 401 already signed them out with its own notice).
+  const reportFail = (r, d, what) => { if (r && r.status === 401) return; alert((d && d.error) || `Could not ${what}`); };
+  const reportError = (e, what) => { console.error(e); alert(isUnreachable(e) ? LOCAL_SERVER_DOWN_MSG : `Could not ${what} — check the connection`); };
   // Destructive owner actions re-confirm the password (+ authenticator code
   // when two-step sign-in is on) in a modal — see ReauthSheet.
   const [askReauth, reauthSheet] = useReauth();
@@ -764,6 +813,14 @@ function Admin({ onExit }) {
       if (!r.ok) return;
       const d = await r.json();
       const out = d.out || [], low = d.low || [], expiringSoon = d.expiringSoon || [], expired = d.expired || [];
+      if (!alertsSeededRef.current) {
+        // First load since sign-in / a reload: these alerts are old news —
+        // mark them as notified so the browser doesn't pop one per item.
+        alertsSeededRef.current = true;
+        out.forEach(p => notifSent.current.add('out_' + p.name));
+        low.forEach(p => notifSent.current.add('low_' + p.name));
+        expired.forEach(p => notifSent.current.add('exp_' + p.name));
+      }
       const json = JSON.stringify({ low, out, expiringSoon, expired });
       if (json === alertsJsonRef.current) return; // nothing changed — skip re-render
       alertsJsonRef.current = json;
@@ -978,22 +1035,24 @@ function Admin({ onExit }) {
   const togglePricingRule = async (id, active) => {
     try {
       const r = await authPut(API_URL + '/admin/pricing-rules/' + id, { active: !active });
-      if ((await r.json()).success) {
+      const d = await r.json().catch(() => ({}));
+      if (d.success) {
         loadPricingRules();
         loadProducts();
-      }
-    } catch (e) { console.error(e); }
+      } else reportFail(r, d, 'change the rule');
+    } catch (e) { reportError(e, 'change the rule'); }
   };
 
   const deletePricingRule = async (id) => {
     if (!window.confirm('Delete this rule?')) return;
     try {
       const r = await authDelete(API_URL + '/admin/pricing-rules/' + id);
-      if ((await r.json()).success) {
+      const d = await r.json().catch(() => ({}));
+      if (d.success) {
         loadPricingRules();
         loadProducts();
-      }
-    } catch (e) { console.error(e); }
+      } else reportFail(r, d, 'delete the rule');
+    } catch (e) { reportError(e, 'delete the rule'); }
   };
 
   const sendAdminAiMessage = async (e) => {
@@ -1058,29 +1117,35 @@ const loadStockTransfers = async () => {
       return;
     }
     if (transferForm.fromBranchId === transferForm.toBranchId) {
-      alert('Source and destination branches must be different');
+      alert('Source and destination must be different');
       return;
     }
     try {
       const r = await authPost(API_URL + '/admin/transfers', transferForm);
-      if ((await r.json()).success) {
+      const d = await r.json().catch(() => ({}));
+      if (d.success) {
         setTransferForm({ fromBranchId: '', toBranchId: '', items: [] });
         loadStockTransfers();
         loadProducts();
         alert('Stock transfer request submitted!');
+      } else if (r.status !== 401) {
+        alert(d.error || 'Could not create the transfer');
       }
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error(e); alert(isUnreachable(e) ? LOCAL_SERVER_DOWN_MSG : 'Could not create the transfer'); }
   };
 
   const completeStockTransfer = async (id) => {
     try {
       const r = await authPost(API_URL + '/admin/transfers/' + id + '/complete');
-      if ((await r.json()).success) {
+      const d = await r.json().catch(() => ({}));
+      if (d.success) {
         loadStockTransfers();
         loadProducts();
         alert('Stock transfer completed!');
+      } else if (r.status !== 401) {
+        alert(d.error || 'Could not complete the transfer');
       }
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error(e); alert(isUnreachable(e) ? LOCAL_SERVER_DOWN_MSG : 'Could not complete the transfer'); }
   };
   const createUser = async (e) => {
     e.preventDefault();
@@ -1181,13 +1246,15 @@ const loadStockTransfers = async () => {
     e.preventDefault();
     if (!couponCode || !couponValue) { alert('Code and value required'); return; }
     try {
-      const r = await authPost(API_URL + '/admin/coupons', { code: couponCode, type: couponType, value: couponValue, minPurchase: couponMin, expiresAt: couponExpiry, maxUses: couponMaxUses });
+      const r = await authPost(API_URL + '/admin/coupons', { code: couponCode, type: couponType, value: couponValue, minPurchase: couponMin, expiresAt: couponExpiry, maxUses: couponMaxUses, ...(couponAnnounce ? { announce: true } : {}) });
       const d = await r.json();
-      if (d.success) { setCouponCode(''); setCouponValue(''); setCouponMin(''); setCouponExpiry(''); setCouponMaxUses(''); loadCoupons(); }
+      if (d.success) { setCouponCode(''); setCouponValue(''); setCouponMin(''); setCouponExpiry(''); setCouponMaxUses(''); setCouponAnnounce(false); loadCoupons(); }
       else alert(d.error || 'Failed');
     } catch (e) { console.error(e); }
   };
-  const toggleCoupon = async (id, active) => { try { await authPut(API_URL + '/admin/coupons/' + id, { active: !active }); loadCoupons(); } catch (e) { console.error(e); } };
+  // announce is passed through for coupons created with "Announce to customers"
+  // (the server only pushes on a re-activation that was never announced).
+  const toggleCoupon = async (id, active, announce) => { try { await authPut(API_URL + '/admin/coupons/' + id, { active: !active, ...(announce ? { announce: true } : {}) }); loadCoupons(); } catch (e) { console.error(e); } };
   const delCoupon = async (id) => { if (!window.confirm('Delete this coupon?')) return; try { await authDelete(API_URL + '/admin/coupons/' + id); loadCoupons(); } catch (e) { console.error(e); } };
 
   // Keep-alive ping to prevent Render backend from sleeping
@@ -1199,42 +1266,34 @@ const loadStockTransfers = async () => {
     } catch (e) { /* silently ignore, backend might be cold-starting */ }
   };
 
-  // Request browser notification permission on login
+  // Request browser notification permission on login. Not on the PC app: its
+  // main process shows the Windows toasts from the server's alert feed.
   useEffect(() => {
-    if (!loggedIn) return;
+    if (!loggedIn || isDesktopApp()) return;
     if ('Notification' in window && Notification.permission === 'default') { Notification.requestPermission().then(p => setNotifGranted(p === 'granted')); }
     if ('Notification' in window) setNotifGranted(Notification.permission === 'granted');
   }, [loggedIn]);
 
-  // Show browser notifications for critical alerts (deduplicated)
+  // Browser notifications for critical stock alerts (deduplicated). Skipped on
+  // the PC app (the tray app already toasts every alert — this doubled them).
+  // The alerts already present on the first load are seeded into notifSent by
+  // checkAlerts, so a reload no longer pops one notification per low item.
   useEffect(() => {
-    if (!loggedIn || !notifGranted || !('Notification' in window)) return;
-    // Out of stock
-    for (const p of (alerts.out||[])) {
-      const key = 'out_' + p.name;
-      if (!notifSent.current.has(key)) {
-        notifSent.current.add(key);
-        new Notification('🚨 Out of Stock!', { body: p.name + ' is out of stock!', icon: '/favicon.ico' });
-      }
+    if (isDesktopApp() || !loggedIn || !notifGranted || !('Notification' in window)) return;
+    const live = new Set();
+    const pop = (key, title, body) => {
+      live.add(key);
+      if (notifSent.current.has(key)) return;
+      notifSent.current.add(key);
+      try { new Notification(title, { body, icon: '/favicon.ico' }); } catch (e) { /* no constructor (mobile Chrome) */ }
+    };
+    for (const p of (alerts.out || [])) pop('out_' + p.name, '🚨 Out of Stock!', p.name + ' is out of stock!');
+    for (const p of (alerts.low || [])) pop('low_' + p.name, '⚠️ Low Stock', p.name + ' only has ' + p.stock + ' left!');
+    for (const p of (alerts.expired || [])) pop('exp_' + p.name, '❌ Expired Product', p.name + ' has expired!');
+    // Forget alerts that have cleared, so an item restocked and then out again alerts again.
+    for (const k of [...notifSent.current]) {
+      if (/^(out|low|exp)_/.test(k) && !live.has(k)) notifSent.current.delete(k);
     }
-    // Low stock
-    for (const p of (alerts.low||[])) {
-      const key = 'low_' + p.name;
-      if (!notifSent.current.has(key)) {
-        notifSent.current.add(key);
-        new Notification('⚠️ Low Stock', { body: p.name + ' only has ' + p.stock + ' left!', icon: '/favicon.ico' });
-      }
-    }
-    // Expired
-    for (const p of (alerts.expired||[])) {
-      const key = 'exp_' + p.name;
-      if (!notifSent.current.has(key)) {
-        notifSent.current.add(key);
-        new Notification('❌ Expired Product', { body: p.name + ' has expired!', icon: '/favicon.ico' });
-      }
-    }
-      // Clear old entries after 10 minutes to allow re-notification
-    if (notifSent.current.size > 100) notifSent.current = new Set();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [alerts.out.length, alerts.low.length, alerts.expired?.length, loggedIn, notifGranted]);
 
@@ -1246,22 +1305,32 @@ const loadStockTransfers = async () => {
       const newCount = orders.length - prevOrderCount.current;
       const newOrders = orders.slice(0, newCount);
       playAlarm();
-      if (notifGranted && ('Notification' in window)) {
+      // (The PC app's tray process already toasts new orders from the feed.)
+      if (notifGranted && ('Notification' in window) && !isDesktopApp()) {
         newOrders.forEach(o => {
           const key = 'newOrder_' + o._id;
           if (!notifSent.current.has(key)) {
             notifSent.current.add(key);
             const loc = o.deliveryLocation || 'In-Store / Standard';
-            new Notification('🛒 New Order!', { 
-              body: `${o.customerName || 'Customer'} (${o.customerId || ''})\n📍 Delivery: ${loc}`, 
-              icon: '/favicon.ico' 
-            });
+            try {
+              new Notification('🛒 New Order!', {
+                body: `${o.customerName || 'Customer'} (${o.customerId || ''})\n📍 Delivery: ${loc}`,
+                icon: '/favicon.ico'
+              });
+            } catch (e) { /* no constructor (mobile Chrome) */ }
           }
         });
       }
       prevOrderCount.current = orders.length;
     }
-    if (notifSent.current.size > 100) notifSent.current = new Set();
+    // Keep the set small by dropping the oldest order keys — never the stock
+    // alert keys (forgetting those re-popped every low item at once).
+    if (notifSent.current.size > 300) {
+      for (const k of notifSent.current) {
+        if (notifSent.current.size <= 200) break;
+        if (k.startsWith('newOrder_')) notifSent.current.delete(k);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders.length, loggedIn, notifGranted]);
 
@@ -1269,6 +1338,9 @@ const loadStockTransfers = async () => {
     if (!loggedIn) return;
     checkAlerts();
     loadOrders();
+    // Reopened with a saved session (PC app restart, phone, browser): the
+    // till needs the product list too, not only after a password sign-in.
+    loadProducts();
     keepAlive();
     checkActiveShift();
     // Minimised / in the tray: skip the polls, catch up the moment it's shown.
@@ -1510,17 +1582,20 @@ const loadStockTransfers = async () => {
     window.location.reload();
   };
 
+  // Drop THIS device's staff registration only — the account's other phones
+  // keep their alerts and this phone's customer side is untouched. Skipped
+  // when the device has no push token (e.g. the PC). The auth header is taken
+  // now, before logout clears the session.
+  const unregisterStaffPush = () => sendUnregister({
+    kind: 'staff', apiUrl: API_URL, token: lastPushToken(), fetcher: staffFetcher(authHeaders())
+  }).catch(() => ({ ok: false }));
+
   const logout = () => {
-    try {
-      const uname = user && user.username ? user.username : null;
-      if (uname) fetch(API_URL + '/notifications/unregister', {
-        method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({ role: 'staff' })
-      }).catch(() => {});
-    } catch (e) {}
+    try { unregisterStaffPush(); } catch (e) {}
     localStorage.removeItem('bm_token'); localStorage.removeItem('bm_user');
     sessionStorage.removeItem('bm_token'); sessionStorage.removeItem('bm_user');
-    staffPushRegisteredRef.current = false; // next login re-registers this device
+    setStaffPushRegistered(false); setStaffPushReason(null); // next login re-registers this device
+    alertsSeededRef.current = false;
     setLoggedIn(false); setUser(null);
     setAdminLocked(false); setForceAdminLockSetup(false); // the admin lock PIN itself stays set on the device
   };
@@ -1534,7 +1609,7 @@ const loadStockTransfers = async () => {
     const onRevoked = () => {
       localStorage.removeItem('bm_token'); localStorage.removeItem('bm_user');
       sessionStorage.removeItem('bm_token'); sessionStorage.removeItem('bm_user');
-      staffPushRegisteredRef.current = false;
+      setStaffPushRegistered(false); setStaffPushReason(null);
       setLoggedIn(false); setUser(null);
       setAdminLocked(false); setForceAdminLockSetup(false);
       if (revokedNoticeRef.current) return;
@@ -1554,27 +1629,68 @@ const loadStockTransfers = async () => {
   // payments and stock alerts — even when the app is closed. Re-registered on
   // every launch because FCM tokens change after reinstalls/updates. The alert
   // bodies are deliberately PII-free ("New order received — KES X").
-  const staffPushRegisteredRef = useRef(false);
+  // staffPushRegistered is true only once the server confirmed it; the reason
+  // ('ok' | 'denied' | 'not_asked' | 'unsupported' | 'not_configured' |
+  // 'error' | 'session_expired', null = checking) drives Settings → Notifications.
+  // App.jsx also registers the staff side silently on launch/resume, so alerts
+  // keep coming even while HQ isn't open.
+  const staffUsername = loggedIn && user && user.username ? user.username : null;
   useEffect(() => {
-    if (!loggedIn || !user || !user.username) return;
-    if (staffPushRegisteredRef.current) return;
+    if (!staffUsername) return;
     let cancelled = false;
+    const timers = [];
     (async () => {
-      const { token } = await getPushToken({ prompt: true });
-      if (cancelled || !token) return;
-      staffPushRegisteredRef.current = true;
-      await fetch(API_URL + '/notifications/register', {
-        method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({ role: 'staff', token, platform: pushPlatform() })
-      }).catch(() => {});
+      // The PC app has no web push — its tray process toasts the alert feed.
+      if (isDesktopApp()) { setStaffPushRegistered(false); setStaffPushReason('unsupported'); return; }
+      const startedAt = Date.now();
+      const { token, reason } = await getPushToken({ prompt: true });
+      if (cancelled) return;
+      if (!token) { setStaffPushRegistered(false); setStaffPushReason(reason || 'error'); return; }
+      const res = await sendRegistration({ kind: 'staff', fetcher: staffFetcher(), apiUrl: API_URL, token, who: staffUsername });
+      if (cancelled) return;
+      setStaffPushRegistered(!!res.ok);
+      setStaffPushReason(res.ok ? 'ok' : res.status === 401 ? 'session_expired' : 'error');
+      if (!res.ok && res.status !== 401) {
+        // sendRegistration keeps retrying in the background (15 s, 1 min,
+        // 5 min) — show a late success when one of those lands.
+        [16000, 62000, 302000].forEach(ms => timers.push(setTimeout(() => {
+          if (!cancelled && registeredToken('staff') === token && (registeredAt('staff') || 0) >= startedAt) {
+            setStaffPushRegistered(true); setStaffPushReason('ok');
+          }
+        }, ms)));
+      }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; timers.forEach(clearTimeout); };
+  }, [staffUsername, staffPushTry]);
+
+  // HQ opened from a staff push / PC toast (App.jsx stored the tab): go there
+  // once a signed-in user can see it, then forget the request.
+  useEffect(() => {
+    if (!loggedIn || !user) return;
+    const wanted = peekRequestedTab();
+    if (!wanted) return;
+    clearRequestedTab();
+    if (canOpenTab(user, wanted)) setTab(wanted);
   }, [loggedIn, user]);
 
-  // Tapping a staff push (new order, payment, stock alert) opens the matching tab.
-  useEffect(() => onPushTap((data) => {
-    if (data && data.tab) setTab(data.tab);
-  }), []);
+  // Tapping a staff push (new order, payment, stock alert) — or clicking a PC
+  // toast — while HQ is open switches to the matching tab, if this user can
+  // see it.
+  useEffect(() => {
+    if (!user) return;
+    const openTab = (data) => {
+      if (!data || (!data.tab && data.audience !== 'staff')) return; // a customer push
+      const wanted = String(data.tab || 'orders');
+      // App.jsx stores the tab for a cold start as well; this tap is handled
+      // here, so drop that copy (after App's own handler has run).
+      setTimeout(clearRequestedTab, 0);
+      if (canOpenTab(user, wanted)) setTab(wanted);
+    };
+    const offs = [onPushTap(openTab)];
+    const desk = isDesktopApp() ? window.blitzDesktop : null;
+    if (desk && typeof desk.onNotificationClick === 'function') offs.push(desk.onNotificationClick(openTab));
+    return () => offs.forEach(off => { try { if (typeof off === 'function') off(); } catch (e) {} });
+  }, [user]);
 
   const login = async (e) => {
     e.preventDefault();
@@ -1605,7 +1721,7 @@ const loadStockTransfers = async () => {
           setActiveBranchId(null);
         }
         setLoginUsername(''); setLoginPassword('');
-        loadProducts(); loadOrders(); loadSales(); loadStaff();
+        loadSales(); loadStaff(); // products + orders load as loggedIn flips
       } else {
         // If 401 and no owner exists, prompt setup
         if (r.status === 401 && d.needsSetup) {
@@ -1705,7 +1821,7 @@ const loadStockTransfers = async () => {
   const handleFormSubmit = React.useCallback((data) => submitRef.current(data), []);
   const handleFormNext = React.useCallback((data) => nextRef.current(data), []);
 
-  const editProduct = (p) => { setForm({ name: p.name||'', category: p.category||'', barcode: p.barcode||'', buyingPrice: p.buyingPrice??'', price: p.price??'', stock: p.stock??'', description: p.description||'', image: p.image||null, expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().slice(0,10) : '', unit: p.unit || 'pcs', soldLoose: !!p.soldLoose, qtyStep: p.qtyStep ?? '', bulkDeals: Array.isArray(p.bulkDeals) ? p.bulkDeals : [], supplierId: p.supplierId || '', taxCategory: p.taxCategory || '' }); setEditingId(p._id); setShowForm(true); window.scrollTo(0,0); };
+  const editProduct = (p) => { setForm({ name: p.name||'', category: p.category||'', barcode: p.barcode||'', buyingPrice: p.buyingPrice??'', price: p.price??'', stock: p.stock??'', description: p.description||'', image: p.image||null, expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().slice(0,10) : '', unit: p.unit || 'pcs', soldLoose: !!p.soldLoose, qtyStep: p.qtyStep ?? '', bulkDeals: Array.isArray(p.bulkDeals) ? p.bulkDeals : [], supplierId: p.supplierId || '', taxCategory: p.taxCategory || '', reorderLevel: p.reorderLevel ?? '' }); setEditingId(p._id); setShowForm(true); window.scrollTo(0,0); };
   const delProduct = async (id) => { if (!window.confirm('Delete this item?')) return; try { const r = await authDelete(API_URL + '/admin/products/' + id); const d = await r.json().catch(() => ({})); if (d && d.success) loadProducts(); else alert('❌ ' + ((d && d.error) || 'Could not delete item (HTTP ' + r.status + ').')); } catch (e) { console.error(e); alert('❌ Network error — could not delete.'); } };
   const updateOrder = async (id, payload) => {
     try {
@@ -1864,16 +1980,17 @@ const loadStockTransfers = async () => {
     }
     return opts.slice(0, 5);
   }, [saleTotal]);
-  const voidSale = async (id) => { if (!window.confirm('Void this sale and restore stock?')) return; try { const r = await authDelete(API_URL + '/admin/sales/' + id); if ((await r.json()).success) { loadProducts(); loadSales(); } } catch (e) { console.error(e); } };
-  const addExpense = async (e) => { e.preventDefault(); if (!expDesc || expAmount === '') return; try { const r = await authPost(API_URL + '/admin/expenses', { description: expDesc, amount: expAmount, branchId: activeBranchId || undefined }); if ((await r.json()).success) { setExpDesc(''); setExpAmount(''); loadExpenses(); loadSummary(); } } catch (e) { console.error(e); } };
-  const delExpense = async (id) => { try { const r = await authDelete(API_URL + '/admin/expenses/' + id); if ((await r.json()).success) { loadExpenses(); loadSummary(); } } catch (e) { console.error(e); } };
-  const waLink = (phone, msg) => { let p = (phone||'').replace(/[^0-9]/g,''); if (p.startsWith('0')) p = '254' + p.slice(1); return 'https://wa.me/' + p + '?text=' + encodeURIComponent(msg); };
-  const addCredit = async (e) => { e.preventDefault(); if (!crName || crAmount === '') return; try { const r = await authPost(API_URL + '/admin/credit', { customerName: crName, phone: crPhone, amount: crAmount, note: crNote }); if ((await r.json()).success) { setCrName(''); setCrPhone(''); setCrAmount(''); setCrNote(''); loadCredit(); } } catch (e) { console.error(e); } };
-  const payCredit = async (id) => { try { const r = await authPut(API_URL + '/admin/credit/' + id + '/pay', {}); if ((await r.json()).success) loadCredit(); } catch (e) { console.error(e); } };
-  const delCredit = async (id) => { if (!window.confirm('Delete this record?')) return; try { const r = await authDelete(API_URL + '/admin/credit/' + id); if ((await r.json()).success) loadCredit(); } catch (e) { console.error(e); } };
-  const delReview = async (id) => { if (!window.confirm('Delete this review?')) return; try { const r = await authDelete(API_URL + '/admin/reviews/' + id); if ((await r.json()).success) loadReviews(); } catch (e) { console.error(e); } };
-  const addStaff = async (e) => { e.preventDefault(); if (!newStaffName.trim()) return; try { const r = await authPost(API_URL + '/admin/staff', { name: newStaffName, branchId: activeBranchId || undefined }); if ((await r.json()).success) { setNewStaffName(''); loadStaff(); } } catch (e) { console.error(e); } };
-  const delStaff = async (id) => { if (!window.confirm('Remove this cashier?')) return; try { const r = await authDelete(API_URL + '/admin/staff/' + id); if ((await r.json()).success) loadStaff(); } catch (e) { console.error(e); } };
+  const voidSale = async (id) => { if (!window.confirm('Void this sale and restore stock?')) return; try { const r = await authDelete(API_URL + '/admin/sales/' + id); const d = await r.json().catch(() => ({})); if (d.success) { loadProducts(); loadSales(); } else reportFail(r, d, 'void the sale'); } catch (e) { reportError(e, 'void the sale'); } };
+  const addExpense = async (e) => { e.preventDefault(); if (!expDesc || expAmount === '') return; try { const r = await authPost(API_URL + '/admin/expenses', { description: expDesc, amount: expAmount, branchId: activeBranchId || undefined }); const d = await r.json().catch(() => ({})); if (d.success) { setExpDesc(''); setExpAmount(''); loadExpenses(); loadSummary(); } else reportFail(r, d, 'add the expense'); } catch (e) { reportError(e, 'add the expense'); } };
+  const delExpense = async (id) => { try { const r = await authDelete(API_URL + '/admin/expenses/' + id); const d = await r.json().catch(() => ({})); if (d.success) { loadExpenses(); loadSummary(); } else reportFail(r, d, 'delete the expense'); } catch (e) { reportError(e, 'delete the expense'); } };
+  const addCredit = async (e) => { e.preventDefault(); if (!crName || crAmount === '') return; try { const r = await authPost(API_URL + '/admin/credit', { customerName: crName, phone: crPhone, amount: crAmount, note: crNote }); const d = await r.json().catch(() => ({})); if (d.success) { setCrName(''); setCrPhone(''); setCrAmount(''); setCrNote(''); loadCredit(); } else reportFail(r, d, 'add the credit record'); } catch (e) { reportError(e, 'add the credit record'); } };
+  const payCredit = async (id, amount) => { try { const r = await authPut(API_URL + '/admin/credit/' + id + '/pay', amount == null ? {} : { amount }); const d = await r.json().catch(() => ({})); if (d.success) loadCredit(); else reportFail(r, d, 'record the payment'); } catch (e) { reportError(e, 'record the payment'); } };
+  const creditOwed = (c) => Math.max(0, Math.round((((c.amount || 0) - (c.amountPaid || 0))) * 100) / 100);
+  const recordCreditPayment = (c) => { const owed = creditOwed(c); const v = window.prompt(`Record a payment for ${c.customerName}. Still owing KES ${owed}. Enter amount received:`, String(owed)); if (v == null) return; const amt = parseFloat(v); if (!(amt > 0)) return; payCredit(c._id, amt); };
+  const delCredit = async (id) => { if (!window.confirm('Delete this record?')) return; try { const r = await authDelete(API_URL + '/admin/credit/' + id); const d = await r.json().catch(() => ({})); if (d.success) loadCredit(); else reportFail(r, d, 'delete the record'); } catch (e) { reportError(e, 'delete the record'); } };
+  const delReview = async (id) => { if (!window.confirm('Delete this review?')) return; try { const r = await authDelete(API_URL + '/admin/reviews/' + id); const d = await r.json().catch(() => ({})); if (d.success) loadReviews(); else reportFail(r, d, 'delete the review'); } catch (e) { reportError(e, 'delete the review'); } };
+  const addStaff = async (e) => { e.preventDefault(); if (!newStaffName.trim()) return; try { const r = await authPost(API_URL + '/admin/staff', { name: newStaffName, branchId: activeBranchId || undefined }); const d = await r.json().catch(() => ({})); if (d.success) { setNewStaffName(''); loadStaff(); } else reportFail(r, d, 'add the cashier name'); } catch (e) { reportError(e, 'add the cashier name'); } };
+  const delStaff = async (id) => { if (!window.confirm('Remove this cashier?')) return; try { const r = await authDelete(API_URL + '/admin/staff/' + id); const d = await r.json().catch(() => ({})); if (d.success) loadStaff(); else reportFail(r, d, 'remove the cashier'); } catch (e) { reportError(e, 'remove the cashier'); } };
   const exportBackup = async () => { try { const r = await authGet(API_URL + '/admin/export'); const data = await r.json(); const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'blitz-admin-backup-' + new Date().toISOString().slice(0,10) + '.json'; a.click(); URL.revokeObjectURL(url); } catch (e) { alert('Export failed'); } };
 
   // ===== PDF & Excel Export =====
@@ -1944,7 +2061,7 @@ const loadStockTransfers = async () => {
       doc.roundedRect(14, finalY, pageW-28, 20, 3, 3, 'F');
       doc.setTextColor(244, 244, 246);
       doc.setFontSize(10);
-      doc.text('Cash: KES ' + (Math.round(P.cash*100)/100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + '    M-Pesa: KES ' + (Math.round(P.mpesa*100)/100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }), 22, finalY+13);
+      doc.text('Cash: KES ' + (Math.round(P.cash*100)/100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + '    M-Pesa: KES ' + (Math.round(P.mpesa*100)/100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + (P.airtel > 0 ? '    Airtel: KES ' + (Math.round(P.airtel*100)/100).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) : ''), 22, finalY+13);
       // Footer
       doc.setFillColor(10, 10, 12);
       doc.rect(0, doc.internal.pageSize.getHeight()-15, pageW, 15, 'F');
@@ -1960,7 +2077,17 @@ const loadStockTransfers = async () => {
   // dd/mm/yyyy string) into the ISO yyyy-mm-dd the API expects.
   const parseExcelDate = (v) => {
     if (!v) return '';
-    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    if (v instanceof Date) {
+      // Date cells come in at LOCAL midnight — toISOString() (UTC) turned
+      // 20 Oct into 19 Oct here in UTC+3, so read the local calendar date.
+      // SheetJS also lands a few seconds early in zones with an old historic
+      // offset (Nairobi: 23:59:44 the day before), so round that up first.
+      if (isNaN(v.getTime())) return '';
+      const d = v.getHours() === 23 ? new Date(v.getTime() + 60 * 60 * 1000) : v;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    // A raw serial number is days since 1899-12-30 counted in UTC, so the UTC
+    // date (toISOString) is the right one here.
     if (typeof v === 'number') {
       const d = new Date(Math.round((v - 25569) * 86400 * 1000));
       return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
@@ -2136,16 +2263,41 @@ const loadStockTransfers = async () => {
 
   // Send a test push to THIS admin device (phone, PC or browser) — the fastest
   // way to confirm the whole push pipeline works for this staff account.
+  // Shows what the server really did (sent / devices) instead of a blind ✅,
+  // and re-registers this device when the server doesn't know it. Returns the
+  // message for Settings → Notifications.
   const sendStaffTestPush = async () => {
-    if (!user || !user.username || notifyBusy) return;
+    if (!user || !user.username || notifyBusy) return '';
     setNotifyBusy(true); setNotifyResult('');
+    const onPc = isDesktopApp();
+    let msg = '';
     try {
-      const r = await authPost(API_URL + '/notifications/test', { role: 'staff' });
+      const token = lastPushToken();
+      const r = await authPost(API_URL + '/notifications/test', { role: 'staff', ...(token ? { token } : {}) });
       const d = await r.json().catch(() => ({}));
-      setNotifyResult(d && d.success ? '✅ Test push sent to this device.' : ('❌ ' + ((d && d.error) || 'Could not send test push.')));
+      if (d && d.success) {
+        const sent = Number(d.sent) || 0;
+        const devices = typeof d.devices === 'number' ? d.devices : null;
+        const text = d.message || (sent > 0 ? `Sent to ${sent} device(s)` : 'Nothing was delivered');
+        msg = (sent > 0 && d.thisDevice !== false ? '✅ ' : '⚠️ ') + (onPc ? 'Phones: ' : '') + text;
+        if (!onPc && d.thisDevice === false) msg += ' — but not to this device. Registering it again…';
+        // The server doesn't have this device (or FCM dropped its token): register again.
+        if (!onPc && (devices === 0 || d.thisDevice === false)) setStaffPushTry(n => n + 1);
+      } else {
+        msg = '❌ ' + ((d && d.error) || 'Could not send test push.');
+      }
     } catch (e) {
-      setNotifyResult('❌ Network error — could not send test push.');
+      msg = '❌ Network error — could not send test push.';
     } finally { setNotifyBusy(false); }
+    if (onPc) {
+      // The PC gets alerts as Windows notifications from the shop feed — show one so that path is proven too.
+      try {
+        new Notification('🔔 Test notification', { body: 'Windows notifications are working on this PC.' });
+        msg += ' · 🖥️ A Windows test notification was shown on this PC.';
+      } catch (e) { /* notifications unavailable */ }
+    }
+    setNotifyResult(msg);
+    return msg;
   };
 
   const exportInventoryExcel = () => {
@@ -2308,6 +2460,7 @@ const loadStockTransfers = async () => {
     { id: 'notify', label: '📣 Notify' },
     { id: 'deliveries', label: '🛵 Deliveries' },
     { id: 'suppliers', label: '🚚 Suppliers' },
+    { id: 'bundles', label: '🧺 Combos' },
     { id: 'stocktake', label: '📋 Stock-take' },
     { id: 'tax', label: '🧾 Tax' },
     { id: 'wipe', label: '🗑️ Delete' },
@@ -2316,7 +2469,7 @@ const loadStockTransfers = async () => {
   // Navigation groups — shown as section headings in the PC sidebar.
   const TAB_GROUP = {
     sales: 'Sell', orders: 'Sell', deliveries: 'Sell',
-    inventory: 'Store', banners: 'Store', suppliers: 'Store', stocktake: 'Store',
+    inventory: 'Store', banners: 'Store', suppliers: 'Store', bundles: 'Store', stocktake: 'Store',
     records: 'Money', expenses: 'Money', credit: 'Money', tax: 'Money',
     customers: 'Customers', loyalty: 'Customers', reviews: 'Customers', notify: 'Customers',
     staff: 'Team', branches: 'Team', wipe: 'Team',
@@ -2331,34 +2484,55 @@ const loadStockTransfers = async () => {
   const P = summary?.summary?.[period] ?? { revenue:0, profit:0, expenses:0, net:0, cash:0, mpesa:0, count:0 };
   const periodLabel = { today: 'Today', week: 'This week', month: 'This month', year: 'This year', all: 'All time' };
   const totalAlerts = alerts.out.length + alerts.low.length + (alerts.expired||[]).length;
+  // Shop footer for WhatsApp messages: only the details we actually know.
+  const shopFooter = () => [
+    `\u{1F3EA} *${shopInfo.name || 'Blitz Mall'}*`,
+    shopInfo.phone ? `\u{1F4DE} ${shopInfo.phone}` : '',
+    shopInfo.location ? `\u{1F4CD} ${shopInfo.location}` : ''
+  ].filter(Boolean).join('\n');
   const formatReceiptMsg = (r) => {
-    const div = '\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}\u{2796}';
-    const fmt = (n) => 'KES ' + Number(n).toLocaleString('en-KE');
+    const div = '\u{2796}'.repeat(10);
+    const fmt = (n) => 'KES ' + (Math.round(Number(n || 0) * 100) / 100).toLocaleString('en-KE');
     const ref = '#' + new Date(r.date).getTime().toString().slice(-6);
-    const items = r.items.map(i =>
-      `\u{1F538} *${i.name}*\n      ${i.qty} \u{00D7} ${fmt(i.price)}  =  *${fmt(i.price * i.qty)}*`
-    ).join('\n');
-    return `\u{1F9FE} *BLITZMALL RECEIPT* \u{1F9FE}
+    const lines = (r.items || []).map(i => {
+      const qty = Number(i.qty ?? i.quantity ?? 1);
+      const line = i.lineTotal != null ? i.lineTotal : lineTotalFor(i, qty);
+      return `\u{1F538} *${i.name}*\n      ${formatQty(i, qty)} \u{00D7} ${fmt(i.price)}  =  *${fmt(line)}*`;
+    });
+    const build = (n) => `\u{1F9FE} *BLITZMALL RECEIPT* \u{1F9FE}
 ${div}
 \u{1F194} *Receipt:* ${ref}
 \u{1F4C5} ${new Date(r.date).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}
-\u{1F464} *Served by:* ${r.cashier}
-\u{1F4B3} *Paid via:* ${r.paymentMethod.toUpperCase()}
+\u{1F464} *Served by:* ${r.cashier || 'Cashier'}
+\u{1F4B3} *Paid via:* ${String(r.paymentMethod || '').toUpperCase()}
 ${div}
 
 \u{1F6D2} *YOUR ITEMS*
-${items}
+${lines.slice(0, n).join('\n')}${n < lines.length ? `\n\u{2795} …and ${lines.length - n} more item${lines.length - n === 1 ? '' : 's'}` : ''}
 
 ${div}
 \u{1F4B0} *TOTAL PAID:  ${fmt(r.total)}*${r.change > 0 ? `\n\u{1F4B5} *Change:*  ${fmt(r.change)}` : ''}
 ${div}
 
-\u{1F3EA} *Brilliant Shop*
-\u{1F4DE} 07XX XXX XXX
-\u{1F4CD} [Your Location Here]
+${shopFooter()}
 
 \u{2728} *Thanks for shopping with us!* \u{2728}
-\u{2B50} Loved it? Rate us on the BlitzMall app \u{1F49A}`;
+\u{2B50}\u{FE0F} Loved it? Rate us on the BlitzMall app \u{1F49A}`;
+    return fitWhatsAppText(build, lines.length, r.phone);
+  };
+  const deliveredMsg = (o) => {
+    const div = '\u{2796}'.repeat(10);
+    const lines = (o.items || []).map(it => { const q = it.quantity || it.qty || 1; return '\u{2022} ' + it.name + ' \u{00D7}' + formatQty(it, q) + ' \u{2014} KES ' + (Math.round((it.lineTotal != null ? it.lineTotal : (it.price || 0) * q) * 100) / 100).toLocaleString('en-KE'); });
+    const build = (n) =>
+      '\u{26A1}\u{FE0F} *BLITZ MALL \u{2014} DELIVERY CONFIRMED* \u{26A1}\u{FE0F}\n' + div + '\n' +
+      '\u{2705} Your order has been *delivered*!\n' +
+      '\u{1F4C5} ' + new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + '\n' + div + '\n' +
+      lines.slice(0, n).join('\n') + (n < lines.length ? `\n\u{2795} …and ${lines.length - n} more` : '') + '\n' + div + '\n' +
+      '*\u{1F4B0} TOTAL: KES ' + (Math.round((o.totalPrice || 0) * 100) / 100).toLocaleString('en-KE') + '*\n' + div + '\n' +
+      shopFooter() + '\n' +
+      '\u{1F64F} Thank you for ordering with Blitz Mall!\n' +
+      '\u{2B50}\u{FE0F} Please leave a review on the app!';
+    return fitWhatsAppText(build, lines.length, o.customerId);
   };
   const receiptWALink = receipt && receipt.phone ? waLink(receipt.phone, formatReceiptMsg(receipt)) : null;
 
@@ -2465,7 +2639,9 @@ ${div}
             perfMode: adminPerfMode,
             setPerfMode: (v) => { setAdminPerfMode(v); try { localStorage.setItem('blitz_perf_mode', String(v)); } catch (e) {} },
             pushStatus, sendStaffTestPush,
-            staffPushRegistered: staffPushRegisteredRef.current,
+            staffPushRegistered, staffPushReason,
+            retryStaffPush: () => setStaffPushTry(n => n + 1),
+            unregisterStaffPush,
             appLock: { hasFingerprint: !!(adminLockCap.usable && adminLockCap.isFingerprint), changePin: () => setForceAdminLockSetup(true) }
           }} />
         </div>
@@ -2561,7 +2737,7 @@ ${div}
               <div className="receipt-box">
                 <div className="receipt-header">
                   <h3>⚡ BLITZ MALL</h3>
-                  <p>Brilliant Shop</p>
+                  <p>{shopInfo.name || 'Blitz Mall'}</p>
                   <small>{receipt.date.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</small>
                   <small>Cashier: {receipt.cashier}</small>
                 </div>
@@ -2678,6 +2854,7 @@ ${div}
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Starting Cash:</span><b>KES {shiftSummary.startingCash.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Cash Sales:</span><b>KES {shiftSummary.cashSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>M-Pesa Sales:</span><b>KES {shiftSummary.mpesaSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
+              {shiftSummary.airtelSales > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Airtel Money Sales:</span><b>KES {shiftSummary.airtelSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>}
               <div style={{display:'flex',justifyContent:'space-between',borderTop:'1px solid var(--line)',paddingTop:6}}><span>Expected Drawer Cash:</span><b>KES {shiftSummary.expectedCash.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Actual Drawer Cash:</span><b>KES {shiftSummary.closingCash.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between',color:shiftSummary.difference >= 0 ? 'var(--green)' : 'var(--red)',fontWeight:'bold'}}>
@@ -2736,6 +2913,9 @@ ${div}
                       <div className="blitz-admin-item-top">
                         <b>{p.name}</b>
                         {stockTag(p.stock)}
+                        {typeof p.reorderLevel === 'number' && typeof p.stock === 'number' && p.stock > 0 && p.stock <= p.reorderLevel && (
+                          <span title={`At or below its re-order level (${p.reorderLevel})`} style={{ background:'rgba(255,122,26,0.15)', color:'var(--orange)', border:'1px solid var(--orange)', borderRadius:'6px', fontSize:'0.66rem', padding:'2px 6px', fontWeight:700, marginLeft:'6px' }}>↩︎ Re-order</span>
+                        )}
                         {expiryTag(p.expiryDate)}
                         {p.isFlashSale && (
                           <span className="flash-sale-badge" style={{
@@ -2753,7 +2933,7 @@ ${div}
                         )}
                       </div>
                       <div className="blitz-admin-item-sub"><span className="blitz-admin-cat">{p.category||"Other"}</span>{p.barcode && <span className="blitz-admin-bc">#{p.barcode}</span>}</div>
-                      <div className="blitz-admin-item-prices"><span>Buy {money(p.buyingPrice||0)}</span><span>Sell {money(p.price||0)}</span><span className={margin>=0?"profit":"loss"}>Margin {money(margin)}</span></div>
+                      <div className="blitz-admin-item-prices"><span>Buy {money(p.buyingPrice||0)}</span><span>Sell {money(p.price||0)}</span><span className={margin>=0?"profit":"loss"}>Margin {money(margin)}{(p.price||0)>0 ? ` (${Math.round(margin/(p.price||1)*100)}%)` : ''}</span></div>
                     </div>
                     <div className="blitz-admin-item-actions">
                       <button onClick={() => {
@@ -2828,12 +3008,14 @@ ${div}
                   <label style={{fontSize:'.8rem',display:'flex',flexDirection:'column',gap:4}}>From Source Branch:
                     <select value={transferForm.fromBranchId} onChange={e => setTransferForm(f=>({...f,fromBranchId:e.target.value}))} style={{width:'100%',background:'var(--bg-2)',color:'var(--text)',border:'1px solid var(--line)',borderRadius:8,padding:8,fontFamily:'inherit'}}>
                       <option value="">Select source...</option>
+                      <option value="main">Main shop</option>
                       {branches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
                     </select>
                   </label>
                   <label style={{fontSize:'.8rem',display:'flex',flexDirection:'column',gap:4}}>To Destination Branch:
                     <select value={transferForm.toBranchId} onChange={e => setTransferForm(f=>({...f,toBranchId:e.target.value}))} style={{width:'100%',background:'var(--bg-2)',color:'var(--text)',border:'1px solid var(--line)',borderRadius:8,padding:8,fontFamily:'inherit'}}>
                       <option value="">Select destination...</option>
+                      <option value="main">Main shop</option>
                       {branches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
                     </select>
                   </label>
@@ -2843,7 +3025,7 @@ ${div}
                   <label style={{fontSize:'.8rem',display:'flex',flexDirection:'column',gap:4}}>Select Product:
                     <select value={transferSelectedProduct} onChange={e => setTransferSelectedProduct(e.target.value)} style={{width:'100%',background:'var(--bg-2)',color:'var(--text)',border:'1px solid var(--line)',borderRadius:8,padding:8,fontFamily:'inherit'}}>
                       <option value="">Choose item...</option>
-                      {products.filter(p => !transferForm.fromBranchId || p.branchId === transferForm.fromBranchId).map(p => (
+                      {products.filter(p => !transferForm.fromBranchId || (transferForm.fromBranchId === 'main' ? !p.branchId : p.branchId === transferForm.fromBranchId)).map(p => (
                         <option key={p._id || p.id} value={p._id || p.id}>{p.name} (Stock: {p.stock})</option>
                       ))}
                     </select>
@@ -2874,15 +3056,16 @@ ${div}
               {stockTransfers.length === 0 ? <p className="blitz-admin-empty sm">No stock transfers recorded</p> : (
                 <div className="blitz-admin-list">
                   {stockTransfers.slice(0, 30).map(tr => {
-                    const fromName = branches.find(b => b._id === tr.fromBranchId)?.name || 'Source';
-                    const toName = branches.find(b => b._id === tr.toBranchId)?.name || 'Destination';
+                    const branchName = (id, fallback) => (id === 'main' ? 'Main shop' : branches.find(b => b._id === id)?.name || fallback);
+                    const fromName = branchName(tr.fromBranchId, 'Source');
+                    const toName = branchName(tr.toBranchId, 'Destination');
                     return (
                       <div className="exp-row" key={tr._id} style={{fontSize:'.8rem'}}>
                         <div>
                           <b>{fromName} ➜ {toName}</b>
                           <span className="blitz-admin-muted"> · {tr.items.length} items · Status: <b>{tr.status}</b></span>
                           <div style={{fontSize:'.72rem',color:'var(--muted)',marginTop:2}}>
-                            {tr.items.map(it => `${it.name} (${it.qty})`).join(', ')}
+                            {tr.items.map(it => `${it.name || products.find(p => String(p._id) === String(it.productId))?.name || 'Item'} (${it.qty})`).join(', ')}
                           </div>
                         </div>
                         {tr.status === 'pending' && (
@@ -3004,44 +3187,31 @@ ${div}
                   </div>
                   <span className="blitz-admin-muted">{new Date(o.createdAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</span>
                 </div>
-                <div style={{display:'flex',gap:6,alignItems:'center',marginTop:6}}>
+                <div style={{display:'flex',flexWrap:'wrap',gap:6,alignItems:'center',marginTop:6}}>
                   <select value={o.status} disabled={o.status === 'cancelled'} onChange={e => {
                     const next = e.target.value;
                     if (next === 'cancelled' && !window.confirm('Cancel this order? Stock, wallet cash and any voucher go back to the customer.' + ((o.amountPaid || 0) > 0 ? ' They already paid KES ' + o.amountPaid + ' by M-Pesa — you will need to refund it.' : ''))) return;
                     updateOrder(o._id, { status: next });
-                  }} style={{flex:1}}>
+                  }} style={{flex:'1 1 160px', minWidth:140}}>
                     <option value="pending">⏳ Pending</option><option value="packed">📦 Packed</option><option value="on_the_way">🚚 On the way</option><option value="delivered">✅ Delivered</option><option value="cancelled">❌ Cancelled</option>
                   </select>
                   {(o.refundDue || 0) > 0 && (
-                    <div style={{fontSize:'.7rem', color:'var(--red, #ff453a)', flex:'1 0 100%', marginTop:2}}>
+                    <div style={{fontSize:'.7rem', color:'var(--red, #ff453a)', flex:'1 0 100%', marginTop:2, order:10}}>
                       ↩️ Refund due: <b>{money(o.refundDue)}</b> was paid by M-Pesa before this order was cancelled.
                     </div>
                   )}
                   {o.paymentStatus === 'partial' && (
-                    <div style={{fontSize:'.7rem', color:'var(--gold)', flex:'1 0 100%', marginTop:2}}>
+                    <div style={{fontSize:'.7rem', color:'var(--gold)', flex:'1 0 100%', marginTop:2, order:10}}>
                       💳 Part-paid: {money(o.amountPaid)} received — {money((o.totalPrice || 0) - (o.amountPaid || 0))} still due.
                     </div>
                   )}
                   {o.deliveryLocation && !o.deliveryFeeConfirmed && (
-                    <div style={{fontSize:'.68rem', color:'var(--gold)', flex:'1 0 100%', marginTop:2}}>
+                    <div style={{fontSize:'.68rem', color:'var(--gold)', flex:'1 0 100%', marginTop:2, order:10}}>
                       ⚠️ Delivery order — set the <b>transport fee</b> above before dispatch so the customer knows the final total.
                     </div>
                   )}
                   {o.status === 'delivered' && o.customerId && (
-                    <a className="cr-remind" href={waLink(o.customerId,
-                      '⚡️ *BLITZ MALL - DELIVERY CONFIRMED* ⚡️\n' +
-                      '\u{2796}'.repeat(12) + '\n' +
-                      '✅ Your order has been *delivered*!\n' +
-                      '📅 ' + new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + '\n' +
-                      '\u{2796}'.repeat(12) + '\n' +
-                      (o.items||[]).map(it => '• ' + it.name + ' x' + (it.quantity||it.qty||1) + ' — KES ' + ((it.price||0)*(it.quantity||it.qty||1)).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })).join('\n') + '\n' +
-                      '\u{2796}'.repeat(12) + '\n' +
-                      '*💰 TOTAL: KES ' + (o.totalPrice||0).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' }) + '*\n' +
-                      '\u{2796}'.repeat(12) + '\n' +
-                      '🏪 Brilliant Shop\n' +
-                      '🙏 Thank you for ordering with Blitz Mall!\n' +
-                      '⭐ Please leave a review on the app!'
-                    )} target="_blank" rel="noreferrer" style={{fontSize:'.75rem',whiteSpace:'nowrap'}}>📱 WhatsApp</a>
+                    <a className="cr-remind" href={waLink(o.customerId, deliveredMsg(o))} target="_blank" rel="noreferrer" style={{fontSize:'.75rem',whiteSpace:'nowrap'}}>📱 WhatsApp</a>
                   )}
                   {user && user.role === 'owner' && (
                     <button className="pos-void" onClick={() => delOrder(o._id)} style={{marginLeft: 6, padding: '4px 8px', fontSize: '.75rem'}}>Delete</button>
@@ -3060,6 +3230,8 @@ ${div}
         <div className="blitz-admin-body">
           <div className="blitz-admin-row-between"><h2>Records</h2><div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button className="blitz-admin-btn small" onClick={loadSummary}>↻ Refresh</button><button className="blitz-admin-btn small" onClick={exportSalesPDF}>📄 PDF</button><button className="blitz-admin-btn small" onClick={exportBackup}>⬇ JSON</button></div></div>
           <DailyReportCard api={extrasApi} user={user} />
+          <InsightsCard api={extrasApi} />
+          <MpesaReconcileCard api={extrasApi} />
           <div className="rec-periods">{Object.keys(periodLabel).map(k => <button key={k} className={period===k?"on":""} onClick={() => setPeriod(k)}>{periodLabel[k]}</button>)}</div>
           {!summary ? <p className="blitz-admin-empty">Loading…</p> : (
             <>
@@ -3084,8 +3256,9 @@ ${div}
                 const payData = [
                   { name: 'Cash', value: P.cash || 0 },
                   { name: 'M-Pesa', value: P.mpesa || 0 },
+                  { name: 'Airtel', value: P.airtel || 0 },
                 ];
-                const PAY_COLORS = ['#36d399', '#ff7a1a'];
+                const PAY_COLORS = ['#36d399', '#ff7a1a', '#e53935'];
 
                 // Best sellers chart data
                 const bestData = (summary.best||[]).slice(0, 8).map(b => ({
@@ -3117,7 +3290,7 @@ ${div}
                       {/* Cash vs M-Pesa pie */}
                       <div style={{...chartStyle,marginBottom:0}}>
                         <h3 style={{fontSize:'.95rem',marginBottom:12}}>💳 Payment Split</h3>
-                        {P.cash + P.mpesa > 0 ? (
+                        {P.cash + P.mpesa + (P.airtel || 0) > 0 ? (
                           <ResponsiveContainer width="100%" height={160}>
                             <PieChart>
                               <Pie data={payData} cx="50%" cy="50%" innerRadius={40} outerRadius={70} paddingAngle={4} dataKey="value">
@@ -3130,6 +3303,7 @@ ${div}
                         <div style={{display:'flex',justifyContent:'center',gap:16,marginTop:8,fontSize:'.78rem'}}>
                           <span><span style={{color:'#36d399'}}>●</span> Cash {money(P.cash)}</span>
                           <span><span style={{color:'#ff7a1a'}}>●</span> M-Pesa {money(P.mpesa)}</span>
+                          {P.airtel > 0 && <span><span style={{color:'#e53935'}}>●</span> Airtel {money(P.airtel)}</span>}
                         </div>
                       </div>
 
@@ -3277,8 +3451,8 @@ ${div}
       )}
 
       {safeTab === "credit" && (() => {
-        const unpaid = credit.filter(c => !c.paid); const paid = credit.filter(c => c.paid);
-        const owed = unpaid.reduce((s,c) => s + (c.amount||0), 0);
+        const unpaid = credit.filter(c => !c.paid && creditOwed(c) > 0); const paid = credit.filter(c => c.paid || creditOwed(c) <= 0);
+        const owed = unpaid.reduce((s,c) => s + creditOwed(c), 0);
         return (
           <div className="blitz-admin-body">
             <div className="blitz-admin-row-between"><h2>Credit (Madeni)</h2><div className="cr-owed">Outstanding: <b>{money(owed)}</b></div></div>
@@ -3289,7 +3463,7 @@ ${div}
               <input value={crNote} onChange={e => setCrNote(e.target.value)} placeholder="For what? (optional)" />
               <button className="blitz-admin-btn small" type="submit">Add debt</button>
             </form>
-            {unpaid.length === 0 ? <p className="blitz-admin-empty">No one owes you. 🎉</p> : <div className="blitz-admin-list">{unpaid.map(c => <div className="cr-row" key={c._id}><div className="cr-info"><b>{c.customerName}</b>{c.note && <span className="blitz-admin-muted">{c.note}</span>}<span className="cr-date">since {new Date(c.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' })}{c.phone ? " · " + c.phone : ""}</span></div><div className="cr-amt">{money(c.amount)}</div><div className="cr-actions">{c.phone && <a className="cr-remind" href={waLink(c.phone,"Hi " + c.customerName + ", friendly reminder you have a balance of " + money(c.amount) + " at Brilliant. Thanks!")} target="_blank" rel="noreferrer">Remind</a>}<button className="cr-paid" onClick={() => payCredit(c._id)}>Mark paid</button><button className="pos-void" onClick={() => delCredit(c._id)}>delete</button></div></div>)}</div>}
+            {unpaid.length === 0 ? <p className="blitz-admin-empty">No one owes you. 🎉</p> : <div className="blitz-admin-list">{unpaid.map(c => { const owed = creditOwed(c); const part = (c.amountPaid || 0) > 0; return <div className="cr-row" key={c._id}><div className="cr-info"><b>{c.customerName}</b>{c.note && <span className="blitz-admin-muted">{c.note}</span>}<span className="cr-date">since {new Date(c.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' })}{c.phone ? " · " + c.phone : ""}{part ? ` · paid ${money(c.amountPaid)} of ${money(c.amount)}` : ""}</span></div><div className="cr-amt">{money(owed)}</div><div className="cr-actions">{c.phone && <a className="cr-remind" href={waLink(c.phone,"Hi " + c.customerName + ", friendly reminder you have a balance of " + money(owed) + " at " + (shopInfo.name || "Blitz Mall") + ". You can pay from the BlitzMall app (wallet or M-Pesa). Thanks!")} target="_blank" rel="noreferrer">Remind</a>}<button className="cr-paid" onClick={() => recordCreditPayment(c)}>Record payment</button><button className="cr-paid" onClick={() => payCredit(c._id)}>Mark paid</button><button className="pos-void" onClick={() => delCredit(c._id)}>delete</button></div></div>; })}</div>}
             {paid.length > 0 && <div className="cr-paidwrap"><button className="cr-toggle" onClick={() => setCrShowPaid(s=>!s)}>{crShowPaid?"Hide":"Show"} cleared ({paid.length})</button>{crShowPaid && <div className="blitz-admin-list">{paid.map(c => <div className="cr-row cleared" key={c._id}><div className="cr-info"><b>{c.customerName}</b><span className="cr-date">paid {c.paidAt ? new Date(c.paidAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' }) : ""}</span></div><div className="cr-amt">{money(c.amount)}</div><div className="cr-actions"><button className="pos-void" onClick={() => delCredit(c._id)}>delete</button></div></div>)}</div>}</div>}
           </div>
         );
@@ -3410,11 +3584,11 @@ ${div}
                           <button className="blitz-admin-btn-outline" onClick={async () => {
                             try {
                               const r = await authPut(`${API_URL}/admin/banners/${b._id}`, { active: !b.active });
-                              if ((await r.json()).success) {
-                                loadBanners();
-                              }
+                              const d = await r.json().catch(() => ({}));
+                              if (d.success) loadBanners();
+                              else reportFail(r, d, 'change the banner');
                             } catch (err) {
-                              console.error(err);
+                              reportError(err, 'change the banner');
                             }
                           }} style={{ padding: '4px 8px', fontSize: '0.72rem', borderRadius: '6px', cursor: 'pointer', background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}>
                             {b.active ? 'Disable' : 'Enable'}
@@ -3423,11 +3597,11 @@ ${div}
                             if (!window.confirm('Delete this banner?')) return;
                             try {
                               const r = await authDelete(`${API_URL}/admin/banners/${b._id}`);
-                              if ((await r.json()).success) {
-                                loadBanners();
-                              }
+                              const d = await r.json().catch(() => ({}));
+                              if (d.success) loadBanners();
+                              else reportFail(r, d, 'delete the banner');
                             } catch (err) {
-                              console.error(err);
+                              reportError(err, 'delete the banner');
                             }
                           }} style={{ padding: '4px 8px', fontSize: '0.72rem', borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,45,45,0.1)', border: '1px solid var(--red)', color: 'var(--red)' }}>
                             Delete
@@ -3498,6 +3672,10 @@ ${div}
                 <input type="number" value={couponMaxUses} onChange={e => setCouponMaxUses(e.target.value)} placeholder="Max uses" />
               </div>
               <input type="date" value={couponExpiry} onChange={e => setCouponExpiry(e.target.value)} placeholder="Expiry date" />
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:'.85rem',cursor:'pointer'}} title="Sends a push notification about this code to customers who allow deals & offers">
+                <input type="checkbox" checked={couponAnnounce} onChange={e => setCouponAnnounce(e.target.checked)} style={{width:'auto',margin:0}} />
+                <span>📣 Announce to customers (push)</span>
+              </label>
               <button className="blitz-admin-btn small" type="submit">Create Coupon</button>
             </form>
             {coupons.length > 0 && (
@@ -3510,10 +3688,10 @@ ${div}
                       <div className="exp-row" key={c._id} style={{opacity:c.active&&!expired?1:.4}}>
                         <div>
                           <b style={{color:'var(--gold)'}}>{c.code}</b>
-                          <span className="blitz-admin-muted"> · {c.type==='percent'?c.value+'% off':'KES '+c.value+' off'}{c.minPurchase>0?' · min KES '+c.minPurchase:''}{c.maxUses>0?' · used '+c.usedCount+'/'+c.maxUses:''}{expired?' · EXPIRED':''}</span>
+                          <span className="blitz-admin-muted"> · {c.type==='percent'?c.value+'% off':'KES '+c.value+' off'}{c.minPurchase>0?' · min KES '+c.minPurchase:''}{c.maxUses>0?' · used '+c.usedCount+'/'+c.maxUses:''}{c.announcedAt?' · 📣 announced':c.announce?' · 📣 announce':''}{expired?' · EXPIRED':''}</span>
                         </div>
                         <div style={{display:'flex',gap:6}}>
-                          <button className="blitz-admin-btn small" onClick={() => toggleCoupon(c._id, c.active)} style={{fontSize:'.75rem'}}>{c.active ? 'Disable' : 'Enable'}</button>
+                          <button className="blitz-admin-btn small" onClick={() => toggleCoupon(c._id, c.active, c.announce === true)} style={{fontSize:'.75rem'}}>{c.active ? 'Disable' : 'Enable'}</button>
                           <button className="pos-void" onClick={() => delCoupon(c._id)}>delete</button>
                         </div>
                       </div>
@@ -3716,8 +3894,10 @@ ${div}
             if (!branchForm.name.trim()) return;
             try {
               const r = await authPost(API_URL + '/admin/branches', branchForm);
-              if ((await r.json()).success) { setBranchForm({ name:'', location:'', phone:'', email:'' }); loadBranches(); }
-            } catch (e) { console.error(e); }
+              const d = await r.json().catch(() => ({}));
+              if (d.success) { setBranchForm({ name:'', location:'', phone:'', email:'' }); loadBranches(); }
+              else reportFail(r, d, 'add the branch');
+            } catch (e) { reportError(e, 'add the branch'); }
           }}>
             <input value={branchForm.name} onChange={e => setBranchForm(f=>({...f,name:e.target.value}))} placeholder="Branch name e.g. Westlands" required />
             <input value={branchForm.location} onChange={e => setBranchForm(f=>({...f,location:e.target.value}))} placeholder="Location e.g. Nairobi" />
@@ -3750,6 +3930,7 @@ ${div}
       {safeTab === "customers" && user?.role === 'owner' && <CustomersTab api={extrasApi} />}
       {safeTab === "deliveries" && <DeliveriesTab api={extrasApi} user={user} />}
       {safeTab === "suppliers" && <SuppliersTab api={extrasApi} onStockChanged={loadProducts} />}
+      {safeTab === "bundles" && <BundlesTab api={extrasApi} />}
       {safeTab === "stocktake" && <StockTakeTab api={extrasApi} products={products} onApplied={loadProducts} />}
       {safeTab === "tax" && <TaxTab api={extrasApi} user={user} />}
 
@@ -3762,6 +3943,7 @@ ${div}
           <p className="blitz-admin-muted" style={{ marginBottom: 16, fontSize: '.85rem', maxWidth: 640 }}>
             Customers who turned on notifications (Profile → Push Notifications) receive this on their phone, PC or browser. Leave the phone blank to reach everyone. Order status pushes (on the way / delivered) are sent automatically.
           </p>
+          <WhatsAppCard api={extrasApi} />
           {pushStatus && !pushStatus.serverFcmConfigured && (
             <div style={{ background: 'rgba(255,170,0,0.08)', border: '1px solid rgba(255,170,0,0.45)', borderRadius: 12, padding: '12px 14px', marginBottom: 16, maxWidth: 640 }}>
               <b style={{ fontSize: '.85rem', color: 'var(--gold)' }}>⚠️ Real device push is OFF</b>
@@ -3782,8 +3964,8 @@ ${div}
             </div>
           )}
           <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: 16, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <input className="owner-field" placeholder="Title — e.g. 🔥 Weekend Special!" value={notifyTitle} onChange={e => setNotifyTitle(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
-            <textarea className="owner-field" placeholder="Message — e.g. 10% off orders over KES 1000 with code BLITZ10" value={notifyBody} onChange={e => setNotifyBody(e.target.value)} rows={3} style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical' }} />
+            <input className="owner-field" placeholder="Title — e.g. 🔥 Weekend Special!" value={notifyTitle} maxLength={100} onChange={e => setNotifyTitle(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+            <textarea className="owner-field" placeholder="Message — e.g. 10% off orders over KES 1000 with code BLITZ10" value={notifyBody} maxLength={1000} onChange={e => setNotifyBody(e.target.value)} rows={3} style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical' }} />
             <input className="owner-field" placeholder="Phone (optional — blank sends to everyone)" value={notifyPhone} onChange={e => setNotifyPhone(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
             <button className="blitz-admin-btn small" disabled={notifyBusy} onClick={sendNotification} style={{ alignSelf: 'flex-start', background: 'var(--grad)', color: '#000', border: 'none', padding: '10px 18px', borderRadius: 10, fontWeight: 700, cursor: notifyBusy ? 'not-allowed' : 'pointer' }}>
               {notifyBusy ? '⏳ Sending…' : '📣 Send push'}
@@ -3987,7 +4169,7 @@ ${div}
                             <div><span className="blitz-admin-muted">Start Cash:</span> <br/><b>{money(s.startingCash)}</b></div>
                             {s.status === 'closed' && (
                               <>
-                                <div><span className="blitz-admin-muted">Sales:</span> <br/><b>{money(s.cashSales)} Cash / {money(s.mpesaSales)} Mpesa</b></div>
+                                <div><span className="blitz-admin-muted">Sales:</span> <br/><b>{money(s.cashSales)} Cash / {money(s.mpesaSales)} M-Pesa{s.airtelSales > 0 ? ` / ${money(s.airtelSales)} Airtel` : ''}</b></div>
                                 <div><span className="blitz-admin-muted">Expected:</span> <br/><b>{money(s.expectedCash)}</b></div>
                                 <div><span className="blitz-admin-muted">Actual:</span> <br/><b>{money(s.closingCash)}</b></div>
                                 <div>

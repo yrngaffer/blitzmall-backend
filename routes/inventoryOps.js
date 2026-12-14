@@ -84,9 +84,12 @@ module.exports = function register(app) {
       for (const p of products) {
         if (typeof p.stock !== 'number') continue;
         const rate = rateByName[p.name] || 0;
-        const runsOut = rate > 0 ? p.stock / rate <= coverDays : p.stock < LOW_STOCK_THRESHOLD;
+        // The owner's per-product re-order level is the restock trigger when the
+        // item has no recent sales rate to project from.
+        const lowAt = (typeof p.reorderLevel === 'number' && p.reorderLevel >= 0) ? p.reorderLevel : LOW_STOCK_THRESHOLD;
+        const runsOut = rate > 0 ? p.stock / rate <= coverDays : p.stock <= lowAt;
         if (!runsOut) continue;
-        const target = rate > 0 ? Math.ceil(rate * coverDays) : LOW_STOCK_THRESHOLD * 2;
+        const target = rate > 0 ? Math.ceil(rate * coverDays) : Math.max(lowAt * 2, 1);
         const qty = Math.max(1, Math.ceil(target - Math.max(0, p.stock)));
         const key = p.supplierId && supplierName[p.supplierId] ? p.supplierId : 'none';
         (groups[key] = groups[key] || { supplierId: key === 'none' ? null : key, supplierName: key === 'none' ? 'No supplier set' : supplierName[key], items: [] })

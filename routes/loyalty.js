@@ -1,12 +1,14 @@
 // Loyalty points, wallet, coupons and the spin/scratch promos.
 const crypto = require('crypto');
+const { sumMoney, addMoney } = require('../lib/money');
 const { ObjectId } = require('mongodb');
 const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, optionalCustomer, requirePermission } = require('../lib/auth');
 const { requireReauth } = require('../lib/mfa');
 const { col } = require('../lib/db');
 const { couponCheckLimiter, promosLimiter, walletLimiter } = require('../lib/limiters');
 const { LOYALTY_SETTINGS_DEFAULTS, WHEEL_SECTORS, getLoyaltySettings, incPoints, promoDayKey, runPromo, saveLoyaltySettings, spendPoints, tierFromPoints } = require('../lib/loyalty');
-const { sendPushToPhone } = require('../lib/notifications');
+const { sendPushToAll, sendPushToPhone } = require('../lib/notifications');
+const { announceCoupon } = require('../lib/deals');
 const { couponDiscount, couponProblem } = require('../lib/orders');
 const { liveSales } = require('../lib/reports');
 const { cleanPhone, samePhone } = require('../lib/util');
@@ -130,7 +132,7 @@ module.exports = function register(app) {
 
   // ===== COUPONS =====
   app.post('/api/admin/coupons', authenticate, authorize('owner', 'manager'), async (req, res) => {
-    const { code, type, value, minPurchase, expiresAt, maxUses } = req.body;
+    const { code, type, value, minPurchase, expiresAt, maxUses, announce } = req.body;
     if (!code || !type || value === undefined) return res.status(400).json({ error: 'Code, type and value required' });
     const cleanCode = String(code).toUpperCase().trim();
     if (!/^[A-Z0-9_-]{3,30}$/.test(cleanCode)) return res.status(400).json({ error: 'Coupon codes are 3–30 letters, numbers, - or _' });
@@ -144,12 +146,16 @@ module.exports = function register(app) {
     try {
       const existing = await col.coupons.findOne({ code: cleanCode });
       if (existing) return res.status(400).json({ error: 'Coupon code already exists' });
-      const r = await col.coupons.insertOne({
+      const coupon = {
         code: cleanCode, type, value: type === 'free_delivery' ? 0 : v,
         minPurchase: Math.max(0, parseFloat(minPurchase) || 0), expiresAt: expiry && !isNaN(expiry.getTime()) ? expiry : null,
-        maxUses: uses, usedCount: 0, usedBy: [], active: true, createdAt: new Date(), createdBy: req.user.username
-      });
-      auditLog(req, 'coupon_created', `Coupon ${cleanCode} (${type} ${v}, max uses ${uses})`);
+        maxUses: uses, usedCount: 0, usedBy: [], active: true, createdAt: new Date(), createdBy: req.user.username,
+        // Pushed to every customer only when the owner/manager ticked "Announce".
+        announce: announce === true
+      };
+      const r = await col.coupons.insertOne(coupon);
+      auditLog(req, 'coupon_created', `Coupon ${cleanCode} (${type} ${v}, max uses ${uses})${coupon.announce ? ', announced' : ''}`);
+      if (coupon.announce) announceCoupon({ ...coupon, _id: r.insertedId });
       res.json({ success: true, couponId: r.insertedId });
     } catch (e) { console.error('Failed to create coupon:', e); res.status(500).json({ error: 'Failed to create coupon' }); }
   });
@@ -157,9 +163,17 @@ module.exports = function register(app) {
   app.put('/api/admin/coupons/:id', authenticate, authorize('owner', 'manager'), async (req, res) => {
     try {
       if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid coupon' });
-      const r = await col.coupons.updateOne({ _id: new ObjectId(req.params.id) }, { $set: { active: !!req.body.active } });
+      const set = { active: !!req.body.active };
+      if (typeof req.body.announce === 'boolean') set.announce = req.body.announce;
+      const r = await col.coupons.updateOne({ _id: new ObjectId(req.params.id) }, { $set: set });
       if (!r.matchedCount) return res.status(404).json({ error: 'Coupon not found' });
       auditLog(req, 'coupon_toggled', `Coupon ${req.params.id} ${req.body.active ? 'activated' : 'deactivated'}`);
+      // (Re-)activating an "announce" coupon that was never announced pushes it
+      // once; announceCoupon checks the flag and claims announcedAt itself.
+      if (set.active) {
+        const coupon = await col.coupons.findOne({ _id: new ObjectId(req.params.id) });
+        if (coupon && coupon.announce === true && !coupon.announcedAt) announceCoupon(coupon);
+      }
       res.json({ success: true });
     } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); }
   });
@@ -258,6 +272,14 @@ module.exports = function register(app) {
         next.redeemTiers = LOYALTY_SETTINGS_DEFAULTS.redeemTiers;
       }
       await saveLoyaltySettings(next);
+      // A seasonal points event switched on (by name, wasn't on before) is
+      // news for every customer.
+      const wasOn = new Set((current.seasonalEvents || []).filter(e => e && e.active).map(e => String(e.name || '').trim().toLowerCase()));
+      for (const ev of (next.seasonalEvents || [])) {
+        const evName = String(ev.name || '').trim();
+        if (!ev.active || !evName || !(ev.pointsMultiplier > 1) || wasOn.has(evName.toLowerCase())) continue;
+        sendPushToAll(`⭐ ${evName}`, `Earn ${ev.pointsMultiplier}x points on every order — shop now!`, { screen: 'home' });
+      }
       auditLog(req, 'loyalty_settings_saved', `earnRate ${next.earnRate}, cooldowns ${next.spinCooldownHours}h/${next.scratchCooldownHours}h, tiers ${(next.redeemTiers || []).map(t => t.points + 'pts=KES' + t.value).join(' ')}`);
       res.json({ success: true, settings: next });
     } catch (e) { console.error('Failed to save loyalty settings:', e); res.status(500).json({ error: 'Failed' }); }
@@ -293,13 +315,13 @@ module.exports = function register(app) {
       const redemptions = await col.redemptions.find().sort({ redeemedAt: -1 }).toArray();
       const since30 = new Date(Date.now() - 30 * 24 * 3600 * 1000);
       const recentRedemptions = redemptions.filter(r => r.redeemedAt && new Date(r.redeemedAt) >= since30);
-      const rewardCost30d = recentRedemptions.reduce((s, r) => s + (r.rewardValue || 0), 0);
+      const rewardCost30d = sumMoney(recentRedemptions, r => r.rewardValue);
       const [sales30, orders30] = await Promise.all([
         col.sales.find({ createdAt: { $gte: since30 } }).toArray(),
         col.orders.find({ createdAt: { $gte: since30 } }).toArray()
       ]);
-      const salesRevenue30d = liveSales(sales30).reduce((s, x) => s + (x.total || 0), 0) +
-        orders30.filter(o => o.status !== 'cancelled').reduce((s, o) => s + (o.totalPrice || 0), 0);
+      const salesRevenue30d = addMoney(sumMoney(liveSales(sales30), x => x.total),
+        sumMoney(orders30.filter(o => o.status !== 'cancelled'), o => o.totalPrice));
       res.json({
         memberCount: members.length,
         totalPointsOut: members.reduce((s, m) => s + (m.points || 0), 0),
@@ -368,7 +390,7 @@ module.exports = function register(app) {
         col.loyalty.findOne({ phone })
       ]);
       const completed = orders.filter(o => o.status === 'delivered'); // same rule as runPromo
-      const totalSpent = completed.reduce((s, o) => s + (o.totalPrice || 0), 0);
+      const totalSpent = sumMoney(completed, o => o.totalPrice);
       const minOrders = s.minOrdersForPromo || 2;
       const tier = tierFromPoints(loyalty ? loyalty.points : 0);
       const spinInfo = spin ? { used: true, day, at: spin.at, nextAt: new Date(new Date(spin.at).getTime() + spinCooldownMs), prizeName: spin.prizeName, code: spin.code || '', title: spin.title || '', message: spin.message || '' } : { used: false, day };

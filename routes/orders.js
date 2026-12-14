@@ -101,7 +101,7 @@ module.exports = function register(app) {
       const order = await col.orders.findOne({ _id: new ObjectId(orderId), customerId: req.customerPhone });
       if (!order) return res.status(404).json({ error: 'Order not found' });
       if (order.status !== 'pending') return res.status(400).json({ error: `Cannot cancel an order that is already ${order.status}` });
-      const r = await cancelOrderAndRestore(orderId, { by: 'customer' });
+      const r = await cancelOrderAndRestore(orderId, { by: 'customer', byCustomer: true });
       if (!r.ok) return res.status(404).json({ error: r.error });
       res.json({
         success: true,

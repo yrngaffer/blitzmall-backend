@@ -1,0 +1,23 @@
+name: Keep server awake
+
+# A free Render instance falls asleep after ~15 minutes without traffic, and a
+# sleeping server runs no timers: no stock/expiry sweep, no morning digest, no
+# pending-order or delivery-slot reminders, no deal announcements. Pinging the
+# health probe every 10 minutes during shop hours keeps it awake so the
+# scheduler (lib/scheduler.js) runs on time. Harmless on a paid plan.
+#
+# Cron is UTC: 02:00–19:59 UTC = 05:00–22:59 Nairobi (EAT, UTC+3).
+on:
+  schedule:
+    - cron: '*/10 2-19 * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Retries cover a cold start (Render can take a minute to wake up).
+      - run: curl -fsS --retry 4 --retry-delay 20 --retry-all-errors --max-time 90 https://blitzmall-backend.onrender.com/api/health -o /dev/null

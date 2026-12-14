@@ -26,6 +26,18 @@ contextBridge.exposeInMainWorld('blitzUpdater', {
   }
 });
 
+// Clicking a shop-alert toast sends 'notif:click' { tab } from main. A click
+// that lands before React has subscribed (window still loading) is held and
+// handed to the first subscriber, so it is never lost.
+const notifClickListeners = new Set();
+let pendingNotifClick = null;
+ipcRenderer.on('notif:click', (_event, payload) => {
+  if (!notifClickListeners.size) { pendingNotifClick = payload; return; }
+  for (const cb of [...notifClickListeners]) {
+    try { cb(payload); } catch (e) { /* renderer handler error — ignore */ }
+  }
+});
+
 // Settings → Desktop app: version info, "open when Windows starts" and
 // "keep running in the tray when the window is closed".
 contextBridge.exposeInMainWorld('blitzDesktop', {
@@ -33,5 +45,17 @@ contextBridge.exposeInMainWorld('blitzDesktop', {
   getOpenAtLogin: () => ipcRenderer.invoke('app:getOpenAtLogin'),
   setOpenAtLogin: (on) => ipcRenderer.invoke('app:setOpenAtLogin', !!on),
   getCloseToTray: () => ipcRenderer.invoke('app:getCloseToTray'),
-  setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', !!on)
+  setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', !!on),
+  // Toast clicked → callback({ tab }) ('orders' | 'inventory' | 'deliveries').
+  // Returns an unsubscribe function.
+  onNotificationClick: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    notifClickListeners.add(callback);
+    if (pendingNotifClick) {
+      const payload = pendingNotifClick;
+      pendingNotifClick = null;
+      setTimeout(() => { try { callback(payload); } catch (e) { /* ignore */ } }, 0);
+    }
+    return () => { notifClickListeners.delete(callback); };
+  }
 });

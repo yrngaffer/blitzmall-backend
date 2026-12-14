@@ -8,6 +8,59 @@
 //
 // A short network timeout means slow/low-end connections fall back to cache
 // quickly instead of hanging on a blank screen.
+//
+// This is also the app's ONLY push worker: it carries the Firebase messaging
+// code, and /firebase-messaging-sw.js just loads this file, so whichever URL an
+// (old) page registers at '/', the worker is the same and they never swap.
+
+// ---- Push notifications (web/PC) ----
+// Loaded in try/catch: if the Firebase scripts can't be fetched (offline
+// install, blocked CDN) the caching worker below still installs and works.
+try {
+  importScripts(
+    '/firebase-config.js',
+    'https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js',
+    'https://www.gstatic.com/firebasejs/10.12.0/firebase-messaging-compat.js'
+  );
+  const cfg = self.BLITZ_FIREBASE_CONFIG || {};
+  if (cfg.apiKey && self.firebase) {
+    if (!self.firebase.apps.length) self.firebase.initializeApp(cfg);
+    // When the tab is closed or in the background the SDK shows `notification`
+    // messages by itself, so only draw data-only messages here — drawing the
+    // others again would show them twice.
+    self.firebase.messaging().onBackgroundMessage((payload) => {
+      if (payload && payload.notification) return; // already shown by the SDK
+      const data = (payload && payload.data) || {};
+      if (!data.title && !data.body) return;
+      const opts = { body: data.body || '', icon: '/logo192.png', badge: '/favicon.ico', data };
+      if (data.tag) opts.tag = data.tag;
+      return self.registration.showNotification(data.title || 'BlitzMall', opts);
+    });
+  }
+} catch (err) {
+  // No push on this install — offline caching is unaffected.
+}
+
+// Tapping a notification this worker or the page drew (foreground pushes,
+// data-only pushes): tell an open BlitzMall tab which screen to show and focus
+// it, or open the app at that screen. The SDK handles taps on its own
+// notifications (those carry FCM_MSG) and sends the page 'notification-clicked'.
+self.addEventListener('notificationclick', (event) => {
+  const data = (event.notification && event.notification.data) || {};
+  if (data.FCM_MSG) return;
+  event.notification.close();
+  const path = data.screen ? '/?screen=' + encodeURIComponent(data.screen)
+    : data.tab ? '/?tab=' + encodeURIComponent(data.tab) : '/';
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const win = wins.find((w) => { try { return new URL(w.url).origin === self.location.origin; } catch (_) { return false; } });
+    if (win) {
+      try { win.postMessage({ type: 'blitz-push-tap', data }); } catch (_) {}
+      try { return await win.focus(); } catch (_) { return undefined; }
+    }
+    return self.clients.openWindow(path);
+  })());
+});
 
 const BUILD = 'blitzmall-v' + new Date().toISOString().slice(0, 10); // daily cache bust
 const SHELL = BUILD + '-shell';

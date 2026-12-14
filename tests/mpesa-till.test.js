@@ -45,3 +45,43 @@ describe('M-Pesa STK push target', () => {
     expect(body.PartyB).toBe('7654321');
   });
 });
+
+// Registering where Safaricom reports hand-keyed till payments (Daraja "C2B v2").
+async function registerWith(extraEnv) {
+  const saved = { ...process.env };
+  Object.assign(process.env, BASE_ENV, { MPESA_TILL_NUMBER: '5123456' }, extraEnv);
+  const sent = [];
+  const realFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    sent.push({ url, body: opts.body ? JSON.parse(opts.body) : null });
+    const data = url.includes('/oauth/') ? { access_token: 'tok' } : { ResponseCode: '0', ResponseDescription: 'Success' };
+    return { ok: true, status: 200, text: async () => JSON.stringify(data) };
+  };
+  try {
+    let mpesa;
+    jest.isolateModules(() => { mpesa = require('../lib/mpesa'); });
+    const r = await mpesa.registerC2bUrls();
+    return { r, call: sent.find(s => s.url.includes('/registerurl')) };
+  } finally {
+    global.fetch = realFetch;
+    process.env = saved;
+  }
+}
+
+describe('Till payment reports (C2B) registration', () => {
+  it('uses C2B v2 with the store number by default', async () => {
+    const { r, call } = await registerWith({});
+    expect(call.url).toMatch(/\/mpesa\/c2b\/v2\/registerurl$/);
+    expect(call.body.ShortCode).toBe('7654321');
+    expect(call.body.ResponseType).toBe('Completed');
+    expect(call.body.ConfirmationURL).toMatch(/^https:\/\/shop\.example\/api\/payments\/c2b\/[0-9a-f]{32}\/confirm$/);
+    expect(call.body.ConfirmationURL).not.toMatch(/mpesa|safaricom/i);
+    expect(r.version).toBe('v2');
+  });
+
+  it('can register the till number instead, or the old v1 product', async () => {
+    const { call } = await registerWith({ MPESA_C2B_SHORTCODE: '5123456', MPESA_C2B_VERSION: 'v1' });
+    expect(call.url).toMatch(/\/mpesa\/c2b\/v1\/registerurl$/);
+    expect(call.body.ShortCode).toBe('5123456');
+  });
+});

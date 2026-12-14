@@ -4,11 +4,14 @@ const { auditLog, authenticate, authorize, branchFilter, logAction, requirePermi
 const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
 const { earnPoints, reversePoints } = require('../lib/loyalty');
-const { scheduleAlertSweep } = require('../lib/notifications');
+const { scheduleAlertSweep, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
 const { cleanPosItems, saleTotals } = require('../lib/orders');
 const { liveSales } = require('../lib/reports');
 const { invoiceSale, creditNoteFor } = require('../lib/etims');
 const { cleanPhone } = require('../lib/util');
+const { outstandingFor } = require('../lib/credit');
+const { round2, sumMoney, addMoney, subMoney } = require('../lib/money');
+const { withTxn, sessionOpts } = require('../lib/txn');
 const { claimTillPayment, releaseTillPayment } = require('../lib/mpesa');
 
 module.exports = function register(app) {
@@ -19,11 +22,11 @@ module.exports = function register(app) {
       if (!items) return res.status(400).json({ error: 'No valid items in sale' });
       const { total, profit } = saleTotals(items);
       const given = parseFloat(amountGiven) || 0;
-      const method = ['cash', 'mpesa', 'split', 'card', 'credit'].includes(paymentMethod) ? paymentMethod : 'cash';
+      const method = ['cash', 'mpesa', 'airtel', 'split', 'card', 'credit'].includes(paymentMethod) ? paymentMethod : 'cash';
       const sale = {
         items, total, profit, paymentMethod: method, amountGiven: given,
         cashPart: Math.max(0, parseFloat(cashPart) || 0), mpesaPart: Math.max(0, parseFloat(mpesaPart) || 0),
-        change: method === 'cash' && given > total ? +(given - total).toFixed(2) : 0,
+        change: method === 'cash' && given > total ? subMoney(given, total) : 0,
         staff: String(staff || req.user.name || 'Owner').slice(0, 60),
         cashierUserId: req.user.userId,
         cashierUsername: req.user.username,
@@ -34,22 +37,35 @@ module.exports = function register(app) {
       };
       const overrides = items.filter(i => i.priceOverride);
       if (overrides.length) sale.priceOverrides = overrides.length;
-      // Paid to the till by hand: the M-Pesa code Safaricom reported is used up
-      // by this sale, so one payment can't be rung up twice.
-      let tillPayment = null;
-      if (req.body.tillCode) {
-        tillPayment = await claimTillPayment(req.body.tillCode, { claimedFor: 'sale', claimedBy: `staff:${req.user.username}` });
-        if (!tillPayment) return res.status(409).json({ error: 'That till payment was not found or is already used.' });
-        if (tillPayment.amount + 0.001 < total) {
-          await releaseTillPayment(tillPayment._id);
-          return res.status(400).json({ error: `That payment is KES ${tillPayment.amount}, less than the sale total of KES ${total}.` });
+      // One transaction on Atlas: the hand-paid M-Pesa code, the sale and the
+      // stock it takes either all land or none do (no sale without its stock
+      // change, no claimed payment without its sale).
+      const core = await withTxn(async (session) => {
+        const so = sessionOpts(session);
+        const doc = { ...sale };
+        // Paid to the till by hand: the M-Pesa code Safaricom reported is used up
+        // by this sale, so one payment can't be rung up twice.
+        let tillPayment = null;
+        if (req.body.tillCode) {
+          tillPayment = await claimTillPayment(req.body.tillCode, { claimedFor: 'sale', claimedBy: `staff:${req.user.username}` }, session);
+          if (!tillPayment) return { refused: [409, { error: 'That till payment was not found or is already used.' }] };
+          if (tillPayment.amount + 0.001 < total) {
+            await releaseTillPayment(tillPayment._id, session);
+            return { refused: [400, { error: `That payment is KES ${tillPayment.amount}, less than the sale total of KES ${total}.` }] };
+          }
+          Object.assign(doc, { paymentMethod: 'mpesa', mpesaPart: tillPayment.amount, amountGiven: tillPayment.amount, change: subMoney(tillPayment.amount, total), mpesaReceipt: tillPayment._id });
         }
-        Object.assign(sale, { paymentMethod: 'mpesa', mpesaPart: tillPayment.amount, amountGiven: tillPayment.amount, change: Math.round((tillPayment.amount - total) * 100) / 100, mpesaReceipt: tillPayment._id });
-      }
-      let result;
-      try { result = await col.sales.insertOne(sale); }
-      catch (e) { if (tillPayment) await releaseTillPayment(tillPayment._id); throw e; }
-      if (tillPayment) await col.db.collection('mpesa_c2b').updateOne({ _id: tillPayment._id }, { $set: { claimedFor: `sale:${result.insertedId}` } });
+        let result;
+        try { result = await col.sales.insertOne(doc, so); }
+        catch (e) { if (tillPayment && !session) await releaseTillPayment(tillPayment._id); throw e; }
+        if (tillPayment) await col.db.collection('mpesa_c2b').updateOne({ _id: tillPayment._id }, { $set: { claimedFor: `sale:${result.insertedId}` } }, so);
+        for (const it of items) if (it.productId) await col.products.updateOne({ _id: new ObjectId(it.productId) }, { $inc: { stock: -Math.abs(it.qty) } }, so);
+        return { result, doc };
+      });
+      if (core.refused) return res.status(core.refused[0]).json(core.refused[1]);
+      const { result } = core;
+      Object.assign(sale, core.doc, { _id: undefined });
+      delete sale._id;
       // Selling below the shelf price is allowed at the till (haggling, damaged
       // stock) but every such line is flagged on the sale and audit-logged, so
       // the owner can spot a cashier "selling" to friends at KES 1.
@@ -57,7 +73,6 @@ module.exports = function register(app) {
         auditLog(req, 'sale_price_override', `Sale ${result.insertedId}: ${overrides.map(i => `${i.name} at KES ${i.price} (shelf ${i.priceOverride.catalogPrice})`).join('; ').slice(0, 300)}`);
       }
       invoiceSale({ ...sale, _id: result.insertedId });
-      for (const it of items) if (it.productId) await col.products.updateOne({ _id: new ObjectId(it.productId) }, { $inc: { stock: -Math.abs(it.qty) } });
       productCache.del('all_products');
       scheduleAlertSweep(); // stock just changed — check for out-of-stock / low / expiry alerts
       console.log('🧾 SALE: KES', total, '| by', sale.staff);
@@ -81,18 +96,26 @@ module.exports = function register(app) {
       if (!sale) return res.status(404).json({ error: 'Sale not found' });
       // Delete first and only undo stock/points if THIS request removed it, so a
       // double-click (or two managers) can't restore the stock twice.
-      const del = await col.sales.deleteOne({ _id: sale._id });
-      if (!del.deletedCount) return res.status(404).json({ error: 'Sale not found' });
-      // Keep the voided sale (who, when, what) — voiding a cash sale and keeping
-      // the cash is the classic till fraud, so the evidence must survive.
-      try { await col.voided_sales.insertOne({ sale, voidedBy: req.user.username, voidedByRole: req.user.role, voidedAt: new Date() }); }
-      catch (e) { console.error('voided_sales archive failed:', e.message); }
-      for (const it of (sale.items || [])) if (it.productId && ObjectId.isValid(it.productId)) await col.products.updateOne({ _id: new ObjectId(it.productId) }, { $inc: { stock: Math.abs(it.qty) } });
+      // Delete, archive and restock in one transaction on Atlas.
+      const voided = await withTxn(async (session) => {
+        const so = sessionOpts(session);
+        const del = await col.sales.deleteOne({ _id: sale._id }, so);
+        if (!del.deletedCount) return false;
+        // Keep the voided sale (who, when, what) — voiding a cash sale and keeping
+        // the cash is the classic till fraud, so the evidence must survive.
+        try { await col.voided_sales.insertOne({ sale, voidedBy: req.user.username, voidedByRole: req.user.role, voidedAt: new Date() }, so); }
+        catch (e) { if (session) throw e; console.error('voided_sales archive failed:', e.message); }
+        for (const it of (sale.items || [])) if (it.productId && ObjectId.isValid(it.productId)) await col.products.updateOne({ _id: new ObjectId(it.productId) }, { $inc: { stock: Math.abs(it.qty) } }, so);
+        return true;
+      });
+      if (!voided) return res.status(404).json({ error: 'Sale not found' });
       productCache.del('all_products');
       // Voiding a sale reverses any loyalty points it earned (anti-abuse).
       if (sale.customerPhone && sale.total) reversePoints(sale.customerPhone, sale.total, sale.pointsAwarded);
       creditNoteFor('sale', sale._id);
       auditLog(req, 'sale_voided', `Voided sale ${sale._id} — KES ${sale.total} ${sale.paymentMethod || ''} by ${sale.staff || '?'} on ${new Date(sale.createdAt).toISOString()}`);
+      // The owner hears about every void they didn't do themselves.
+      if (req.user.role !== 'owner') sendPushToOwners('↩️ Sale voided', `KES ${sale.total || 0} sale voided by ${req.user.username}`);
       res.json({ success: true });
     } catch (e) { console.error('Failed to void sale:', e); res.status(500).json({ error: 'Failed to void sale' }); }
   });
@@ -113,14 +136,48 @@ module.exports = function register(app) {
     const amt = parseFloat(amount);
     if (!(amt > 0 && amt <= 10000000)) return res.status(400).json({ error: 'Enter a valid amount' });
     try {
-      const r = await col.credit.insertOne({ customerName: String(customerName).slice(0, 80), phone: cleanPhone(phone), amount: amt, note: String(note || '').slice(0, 300), paid: false, branchId: branchId || req.user.branchId || null, createdBy: req.user.username, createdAt: new Date(), paidAt: null });
+      const r = await col.credit.insertOne({ customerName: String(customerName).slice(0, 80), phone: cleanPhone(phone), amount: amt, amountPaid: 0, note: String(note || '').slice(0, 300), paid: false, branchId: branchId || req.user.branchId || null, createdBy: req.user.username, createdAt: new Date(), paidAt: null });
       auditLog(req, 'credit_added', `${String(customerName).slice(0, 40)} owes KES ${amt}`);
+      // The customer sees every shilling put on their tab (if their number is known).
+      if (cleanPhone(phone)) sendPushToPhone(cleanPhone(phone), '🧾 Credit recorded', `KES ${amt} was added to your BlitzMall tab.`, { screen: 'home' });
       res.json({ success: true, creditId: r.insertedId });
     }
     catch { res.status(500).json({ error: 'Failed' }); }
   });
   app.get('/api/admin/credit', authenticate, requirePermission('credit', 'records'), async (req, res) => { try { const filter = branchFilter(req); res.json(await col.credit.find(filter).sort({ createdAt: -1 }).toArray()); } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); } });
-  app.put('/api/admin/credit/:id/pay', authenticate, requirePermission('credit'), async (req, res) => { try { if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid id' }); const r = await col.credit.updateOne({ _id: new ObjectId(req.params.id), paid: { $ne: true } }, { $set: { paid: true, paidAt: new Date(), paidMarkedBy: req.user.username } }); if (!r.matchedCount) return res.status(404).json({ error: 'Not found or already paid' }); auditLog(req, 'credit_paid', `Credit ${req.params.id} marked paid`); res.json({ success: true }); } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); } });
+  // Record a repayment at the till. With no amount (or an amount that covers
+  // the rest) the whole debt is settled; a smaller amount is a partial payment
+  // that leaves the balance owing. Guarded so a repeated click can't over-credit.
+  app.put('/api/admin/credit/:id/pay', authenticate, requirePermission('credit'), async (req, res) => {
+    try {
+      if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+      const row = await col.credit.findOne({ _id: new ObjectId(req.params.id) });
+      if (!row || row.paid) return res.status(404).json({ error: 'Not found or already paid' });
+      const prevPaid = Math.round((row.amountPaid || 0) * 100) / 100;
+      const owed = Math.max(0, Math.round(((row.amount || 0) - prevPaid) * 100) / 100);
+      const raw = req.body && req.body.amount;
+      const pay = (raw === undefined || raw === null || raw === '') ? owed : Math.max(0, Math.round(parseFloat(raw) * 100) / 100);
+      if (!(pay > 0)) return res.status(400).json({ error: 'Enter a valid amount' });
+      const applied = Math.min(pay, owed);
+      const newPaid = Math.round((prevPaid + applied) * 100) / 100;
+      const settles = newPaid >= Math.round((row.amount || 0) * 100) / 100;
+      const r = await col.credit.updateOne(
+        { _id: row._id, paid: { $ne: true }, $or: [{ amountPaid: prevPaid }, ...(prevPaid === 0 ? [{ amountPaid: null }, { amountPaid: { $exists: false } }] : [])] },
+        { $set: { amountPaid: newPaid, lastPaymentAt: new Date(), lastPaymentBy: req.user.username, lastPaymentMethod: 'till', ...(settles ? { paid: true, paidAt: new Date(), paidMarkedBy: req.user.username } : {}) } }
+      );
+      if (!r.matchedCount) return res.status(409).json({ error: 'This balance was just changed — refresh and try again.' });
+      auditLog(req, 'credit_paid', `Credit ${req.params.id}: paid KES ${applied}${settles ? ' (settled)' : ' (partial)'}`);
+      res.json({ success: true, paid: applied, settled: settles, outstanding: Math.max(0, Math.round(((row.amount || 0) - newPaid) * 100) / 100) });
+      // Tell the customer (after answering — the push never delays the till).
+      try {
+        if (row.phone) {
+          const owed = Math.round((await outstandingFor(row.phone)) * 100) / 100;
+          if (owed > 0) sendPushToPhone(row.phone, '✅ Tab payment recorded', `KES ${applied} paid — KES ${owed} still on your BlitzMall tab.`, { screen: 'debt' });
+          else sendPushToPhone(row.phone, '✅ Tab cleared', `KES ${applied} paid — your BlitzMall tab is fully cleared. Thank you!`, { screen: 'debt' });
+        }
+      } catch (e) { console.error('Tab push failed:', e.message); }
+    } catch (e) { console.error('API error:', e); if (!res.headersSent) res.status(500).json({ error: 'Failed' }); }
+  });
   app.delete('/api/admin/credit/:id', authenticate, authorize('owner', 'manager'), async (req, res) => { try { if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid id' }); const c = await col.credit.findOne({ _id: new ObjectId(req.params.id) }); const r = await col.credit.deleteOne({ _id: new ObjectId(req.params.id) }); if (!r.deletedCount) return res.status(404).json({ error: 'Not found' }); auditLog(req, 'credit_deleted', `Deleted credit of KES ${c ? c.amount : '?'} for ${c ? String(c.customerName).slice(0, 40) : req.params.id}${c && c.paid ? ' (paid)' : ' (UNPAID)'}`); res.json({ success: true }); } catch (e) { console.error('API error:', e); res.status(500).json({ error: 'Failed' }); } });
 
   // ===== STAFF =====
@@ -175,30 +232,31 @@ module.exports = function register(app) {
       };
 
       const salesList = liveSales(await col.sales.find(filter).toArray());
-      const cashSalesTotal = salesList.reduce((acc, sale) => {
-        if (sale.paymentMethod === 'cash') return acc + (sale.totalPrice || sale.total || 0);
-        if (sale.paymentMethod === 'split') return acc + (parseFloat(sale.cashPart) || 0);
-        return acc;
-      }, 0);
+      // Summed in whole cents (lib/money) so the drawer count never drifts.
+      const cashSalesTotal = sumMoney(salesList, sale =>
+        sale.paymentMethod === 'cash' ? (sale.totalPrice || sale.total || 0)
+          : sale.paymentMethod === 'split' ? (parseFloat(sale.cashPart) || 0) : 0);
 
-      const mpesaSalesTotal = salesList.reduce((acc, sale) => {
-        if (sale.paymentMethod === 'mpesa') return acc + (sale.totalPrice || sale.total || 0);
-        if (sale.paymentMethod === 'split') return acc + (parseFloat(sale.mpesaPart) || 0);
-        return acc;
-      }, 0);
+      const mpesaSalesTotal = sumMoney(salesList, sale =>
+        sale.paymentMethod === 'mpesa' ? (sale.totalPrice || sale.total || 0)
+          : sale.paymentMethod === 'split' ? (parseFloat(sale.mpesaPart) || 0) : 0);
 
-      const expectedCash = active.startingCash + cashSalesTotal;
-      const difference = parseFloat(closingCash) - expectedCash;
+      // Airtel Money lands on the shop's phone, not in the drawer.
+      const airtelSalesTotal = sumMoney(salesList, sale => sale.paymentMethod === 'airtel' ? (sale.total || 0) : 0);
+
+      const expectedCash = addMoney(active.startingCash, cashSalesTotal);
+      const difference = subMoney(parseFloat(closingCash) || 0, expectedCash);
 
       await col.shifts.updateOne(
         { _id: active._id },
         {
           $set: {
             endTime: new Date(),
-            closingCash: parseFloat(closingCash),
+            closingCash: round2(parseFloat(closingCash)),
             expectedCash,
             cashSales: cashSalesTotal,
             mpesaSales: mpesaSalesTotal,
+            airtelSales: airtelSalesTotal,
             salesCount: salesList.length,
             difference,
             status: 'closed'
@@ -213,6 +271,11 @@ module.exports = function register(app) {
         `Closed shift. Expected KES ${expectedCash}, Actual KES ${closingCash}. Diff KES ${difference}`,
         req.user.branchId
       );
+      // A till that is KES 200+ short (or over) is the owner's business.
+      if (Math.abs(difference) >= 200) {
+        const off = difference < 0 ? 'short' : 'over';
+        sendPushToOwners('💰 Till ' + off, `KES ${Math.round(Math.abs(difference) * 100) / 100} ${off} on ${active.cashierName || req.user.username}'s shift`);
+      }
 
       res.json({
         success: true,
@@ -220,6 +283,7 @@ module.exports = function register(app) {
           startingCash: active.startingCash,
           cashSales: cashSalesTotal,
           mpesaSales: mpesaSalesTotal,
+          airtelSales: airtelSalesTotal,
           expectedCash,
           closingCash: parseFloat(closingCash),
           difference,

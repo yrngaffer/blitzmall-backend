@@ -8,6 +8,9 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // App-local Capacitor plugins must be registered before the bridge is
+        // built in super.onCreate (npm plugins are found automatically).
+        registerPlugin(DeviceAlertsPlugin.class);
         super.onCreate(savedInstanceState);
         enableImmersiveMode();
     }

@@ -24,12 +24,12 @@ const { prepareShop } = require('./lib/seed');
 const { globalLimiter } = require('./lib/limiters');
 const { LOYALTY_SETTINGS_DEFAULTS, SCRATCH_OUTCOMES, WHEEL_SECTORS, customerTier, earnPoints, getLoyaltySettings, issueVoucher, moneyPrizeUnlocked, pickWeighted, promoDayKey, reversePoints, tierFromPoints } = require('./lib/loyalty');
 const { MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, getMpesaToken, verifyMpesaRequest } = require('./lib/mpesa');
-const { ALERT_SWEEP_MS, LOW_STOCK_THRESHOLD, notifyPaymentConfirmed, notifyStaffAlerts, parseServiceAccount, scheduleAlertSweep, sendPushToStaffUser } = require('./lib/notifications');
+const { LOW_STOCK_THRESHOLD, notifyPaymentConfirmed, notifyStaffAlerts, parseServiceAccount, sendPushToStaffUser } = require('./lib/notifications');
 const { cancelOrderAndRestore, placeOrder, provisionalDeliveryFee } = require('./lib/orders');
 const { applyPricingRules } = require('./lib/pricing');
 const { orderProfit } = require('./lib/reports');
-const { dailyReportTick } = require('./lib/dailyReport');
-const { submitPendingInvoices } = require('./lib/etims');
+const { runDueJobs } = require('./lib/scheduler');
+const { remindOverdueDebts } = require('./lib/credit');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -100,8 +100,11 @@ app.use(express.static(path.join(ROOT, 'shop-frontend/build')));
 // URLs — those get 15 MB, enough for one full-size phone photo. A body parsed
 // by the first parser is skipped by the second.
 const PHOTO_UPLOAD_ROUTES = ['/api/admin/products', '/api/admin/banners'];
-app.use(PHOTO_UPLOAD_ROUTES, express.json({ limit: '15mb' }));
-app.use(express.json({ limit: '1mb' }));
+// Keep the raw request bytes so the WhatsApp webhook can verify Meta's
+// X-Hub-Signature-256 (the HMAC is over the exact body Meta sent).
+const keepRaw = (req, res, buf) => { req.rawBody = buf; };
+app.use(PHOTO_UPLOAD_ROUTES, express.json({ limit: '15mb', verify: keepRaw }));
+app.use(express.json({ limit: '1mb', verify: keepRaw }));
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'That upload is too large.' });
   if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Malformed JSON body' });
@@ -167,16 +170,15 @@ function startServer() {
       setInterval(warm, 50 * 60 * 1000);
     }
 
-    // Background stock/expiry alert sweep — catches whatever the order/sale/
-    // product hooks miss (manual edits, bulk imports) every 30 minutes, with a
-    // first pass a minute after boot so existing problem items alert promptly.
-    setTimeout(() => scheduleAlertSweep(), 60 * 1000);
-    setInterval(scheduleAlertSweep, ALERT_SWEEP_MS);
-
-    // Nightly closing report to the owner (at the time set in HQ → Records),
-    // and the eTIMS retry queue (only does anything once ETIMS_VSCU_URL is set).
-    setInterval(dailyReportTick, 60 * 1000);
-    setInterval(() => submitPendingInvoices().catch(() => {}), 5 * 60 * 1000);
+    // Every timed job — the 30-minute stock/expiry sweep, the 07:30 stock
+    // digest, the nightly closing report, pending-order / delivery-slot /
+    // voucher reminders, deal announcements, the M-Pesa reconcile and the
+    // eTIMS retry queue — runs from lib/scheduler.js. Each run is claimed in
+    // the database, so a job that came due while a free Render instance was
+    // asleep (or restarting) runs on the first tick after it wakes. The order/
+    // sale/product hooks still trigger an immediate sweep (scheduleAlertSweep).
+    setTimeout(() => runDueJobs({ source: 'boot' }), 20 * 1000);
+    setInterval(() => runDueJobs({ source: 'timer' }), 60 * 1000);
   });
 }
 
@@ -201,10 +203,14 @@ require('./routes/ai')(app);
 require('./routes/system')(app);
 require('./routes/notifications')(app);
 require('./routes/wallet')(app);
+require('./routes/credit')(app);
+require('./routes/bundles')(app);
+require('./routes/whatsapp')(app);
 require('./routes/delivery')(app);
 require('./routes/inventoryOps')(app);
 require('./routes/taxReports')(app);
 require('./routes/productReviews')(app);
+require('./routes/privacy')(app);
 
 // Serve React frontend for any non-API route (React Router support)
 app.get('/*path', (req, res, next) => {
@@ -220,4 +226,4 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal Server Error' });
 });
 
-module.exports = { app, connectDb, client, _test: { placeOrder, cancelOrderAndRestore, signCustomerToken, applyPricingRules, orderProfit, provisionalDeliveryFee, verifyMpesaRequest, customerTier, tierFromPoints, earnPoints, reversePoints, issueVoucher, pickWeighted, WHEEL_SECTORS, SCRATCH_OUTCOMES, promoDayKey, getLoyaltySettings, LOYALTY_SETTINGS_DEFAULTS, mockDb: () => col.db, moneyPrizeUnlocked, parseServiceAccount, notifyStaffAlerts, notifyPaymentConfirmed, sendPushToStaffUser, LOW_STOCK_THRESHOLD } };
+module.exports = { app, connectDb, client, _test: { placeOrder, cancelOrderAndRestore, signCustomerToken, applyPricingRules, orderProfit, provisionalDeliveryFee, verifyMpesaRequest, customerTier, tierFromPoints, earnPoints, reversePoints, issueVoucher, pickWeighted, WHEEL_SECTORS, SCRATCH_OUTCOMES, promoDayKey, getLoyaltySettings, LOYALTY_SETTINGS_DEFAULTS, mockDb: () => col.db, moneyPrizeUnlocked, parseServiceAccount, notifyStaffAlerts, notifyPaymentConfirmed, sendPushToStaffUser, LOW_STOCK_THRESHOLD, remindOverdueDebts } };

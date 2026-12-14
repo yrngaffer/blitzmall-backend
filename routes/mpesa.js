@@ -1,10 +1,11 @@
 // M-Pesa STK push, Safaricom callbacks and payment status.
 const { ObjectId } = require('mongodb');
+const { sumMoney } = require('../lib/money');
 const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, customerFromRequest, requirePermission, staffFromRequest } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { mpesaPushLimiter, mpesaStatusLimiter } = require('../lib/limiters');
 const { MPESA_C2B_SHORTCODE, c2bSecret, claimTillPayment, creditOrderPayment, finalizePosSale, mpesaCallbackSecret, recordTillPayment, registerC2bUrls, releaseTillPayment, requestStkPush, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
-const { notifyPaymentConfirmed, sendPushToPhone } = require('../lib/notifications');
+const { notifyPaymentConfirmed, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
 const { cleanPosItems, saleTotals } = require('../lib/orders');
 const { cleanPhone, safeEqual } = require('../lib/util');
 
@@ -80,6 +81,10 @@ module.exports = function register(app) {
   // is credited only after Safaricom confirms (see applyMpesaResult). The app
   // polls /api/mpesa/status/:checkoutRequestId like any other payment.
   const TOPUP_MIN = 10, TOPUP_MAX = 20000;
+  // The wallet is closed-loop store credit: spendable only at Blitz Mall, never
+  // paid out as cash or sent to anyone else. A ceiling on what it may hold keeps
+  // it small change, not a bank account (CBK e-money rules).
+  const WALLET_MAX = () => Math.max(TOPUP_MIN, parseFloat(process.env.WALLET_MAX_BALANCE) || 20000);
   app.post('/api/wallet/topup', mpesaPushLimiter, authenticateCustomer, async (req, res) => {
     const amount = Math.round(parseFloat(req.body && req.body.amount));
     if (!(amount >= TOPUP_MIN && amount <= TOPUP_MAX)) {
@@ -87,6 +92,13 @@ module.exports = function register(app) {
     }
     try {
       const phone = req.customerPhone;
+      const card = await col.loyalty.findOne({ phone });
+      const room = Math.floor(WALLET_MAX() - ((card && card.walletBalance) || 0));
+      if (amount > room) {
+        return res.status(400).json({ success: false, error: room >= TOPUP_MIN
+          ? `Your wallet can hold up to KES ${WALLET_MAX().toLocaleString('en-KE')} — you can add up to KES ${room.toLocaleString('en-KE')} now.`
+          : `Your wallet is full (KES ${WALLET_MAX().toLocaleString('en-KE')} limit). Spend some before topping up again.`, walletMax: WALLET_MAX(), room: Math.max(0, room) });
+      }
       const recent = await col.db.collection('mpesa_requests').findOne({ purpose: 'wallet_topup', walletPhone: phone, status: 'pending', createdAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) } });
       if (recent) return res.status(400).json({ success: false, error: 'A top-up request is already waiting on your phone. Enter your PIN or wait a moment.' });
       const result = await requestStkPush({
@@ -126,6 +138,10 @@ module.exports = function register(app) {
         if (meta.Amount !== undefined && Math.abs(parseFloat(meta.Amount) - (reqDoc.amount || 0)) >= 1) {
           set.amountMismatch = true;
           console.warn('⚠️ M-Pesa callback amount differs from the request:', checkoutRequestId, meta.Amount, 'vs', reqDoc.amount);
+          // Owner only (no public feed): worth checking against the M-Pesa statement.
+          if (!reqDoc.amountMismatch) {
+            sendPushToOwners('⚠️ M-Pesa amount mismatch', `Safaricom reported KES ${parseFloat(meta.Amount)} for a KES ${reqDoc.amount || 0} payment request (…${checkoutRequestId.slice(-6)}). Check the M-Pesa statement.`);
+          }
         }
         await col.db.collection('mpesa_requests').updateOne({ checkoutRequestId }, { $set: set });
         verifySoon(checkoutRequestId, [0, 5000, 15000, 45000, 120000]);
@@ -230,6 +246,71 @@ module.exports = function register(app) {
     try {
       res.json(await verifyMpesaRequest(String(checkoutRequestId)));
     } catch (err) { console.error('M-Pesa query failed:', err.message); res.status(500).json({ error: 'Failed to query status' }); }
+  });
+
+  // ===== M-PESA RECONCILIATION (owner / records) =====
+  // Every M-Pesa request lined up against what it paid for, so the owner can
+  // see confirmed payments, failures, requests stuck "pending", and any amount
+  // mismatch — and re-verify a stuck one against Safaricom (idempotent; never
+  // fabricates a payment). STK-query is the source of truth (see verifyMpesaRequest).
+  const STUCK_AFTER_MS = 5 * 60 * 1000;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+  app.get('/api/admin/mpesa/reconcile', authenticate, requirePermission('records'), async (req, res) => {
+    try {
+      const sinceDays = Math.max(1, Math.min(90, parseInt(req.query.days, 10) || 14));
+      const since = new Date(Date.now() - sinceDays * 86400000);
+      const reqs = await col.db.collection('mpesa_requests').find({ createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(500).toArray();
+
+      // Pull the orders these requests point at, to check paid >= due.
+      const orderIds = [...new Set(reqs.map(r => r.orderId).filter(id => id && ObjectId.isValid(id)))].map(id => new ObjectId(id));
+      const orders = orderIds.length ? await col.orders.find({ _id: { $in: orderIds } }).toArray() : [];
+      const orderById = new Map(orders.map(o => [String(o._id), o]));
+      const now = Date.now();
+
+      const rows = reqs.map(r => {
+        const order = r.orderId ? orderById.get(String(r.orderId)) : null;
+        const stuck = r.status === 'pending' && (now - new Date(r.createdAt).getTime() > STUCK_AFTER_MS);
+        let issue = null;
+        if (r.amountMismatch) issue = 'amount-mismatch';
+        else if (stuck) issue = 'stuck';
+        else if (r.status === 'confirmed' && r.purpose === 'order' && order && (order.amountPaid || 0) + 0.001 < round2(r.amount)) issue = 'underpaid-order';
+        else if (r.status === 'confirmed' && r.purpose === 'order' && !order) issue = 'order-missing';
+        return {
+          checkoutRequestId: r.checkoutRequestId, createdAt: r.createdAt, completedAt: r.completedAt || null,
+          amount: round2(r.amount), status: r.status, purpose: r.purpose || 'order', phone: r.phone || null,
+          orderId: r.orderId || null, saleId: r.saleId || null, walletPhone: r.walletPhone || null, debtPhone: r.debtPhone || null,
+          resultDesc: r.resultDesc || '', mock: !!r.mock, verified: !!r.verified, amountMismatch: !!r.amountMismatch,
+          stuck, issue, orderTotal: order ? round2(order.totalPrice) : null, orderPaid: order ? round2(order.amountPaid || 0) : null,
+          orderStatus: order ? order.status : null
+        };
+      });
+
+      const summary = {
+        days: sinceDays, total: rows.length,
+        confirmed: rows.filter(r => r.status === 'confirmed').length,
+        failed: rows.filter(r => r.status === 'failed').length,
+        pending: rows.filter(r => r.status === 'pending').length,
+        stuck: rows.filter(r => r.stuck).length,
+        issues: rows.filter(r => r.issue).length,
+        confirmedValue: sumMoney(rows.filter(r => r.status === 'confirmed'), r => r.amount)
+      };
+      res.json({ summary, rows });
+    } catch (e) { console.error('reconcile failed:', e); res.status(500).json({ error: 'Failed to build reconciliation' }); }
+  });
+
+  // Re-ask Safaricom about one request and apply whatever it says. Idempotent:
+  // a confirmed/failed request just reports its stored result; a pending one is
+  // queried and, if final, applied (order paid / wallet / debt / sale) exactly once.
+  app.post('/api/admin/mpesa/reconcile/:id/verify', authenticate, requirePermission('records'), async (req, res) => {
+    const id = String(req.params.id || '');
+    try {
+      const exists = await col.db.collection('mpesa_requests').findOne({ checkoutRequestId: id });
+      if (!exists) return res.status(404).json({ error: 'Payment request not found' });
+      const r = await verifyMpesaRequest(id);
+      auditLog(req, 'mpesa_reverify', `Re-verified ${id} → ${r.status}`);
+      res.json({ success: true, status: r.status, resultDesc: r.resultDesc || '' });
+    } catch (e) { console.error('reconcile verify failed:', e.message); res.status(500).json({ error: 'Could not re-verify this payment' }); }
   });
 
 };

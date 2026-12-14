@@ -7,6 +7,8 @@
     "start": "node server.js",
     "dev": "node scripts/dev-server.js",
     "dev:reset": "node scripts/dev-server.js --reset",
+    "backup": "node scripts/backup-db.js",
+    "restore": "node scripts/restore-db.js",
     "test": "jest"
   },
   "keywords": [],

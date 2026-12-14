@@ -1,10 +1,12 @@
 // Customer app "Me" area: profile hub, rewards, settings, edit profile and
 // about. App.jsx owns all state; these screens receive it through `ctx` so the
 // shop logic stays in one place and the screens stay presentational.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScreenHeader, SettingsGroup, SettingsRow, Toggle, Segmented, PillButton, ConfirmSheet } from '../components/SettingsKit';
 import { APP_VERSION } from '../version.generated';
 import { t } from '../i18n';
+import { waLink } from '../whatsapp';
+import { deviceAlertsStatus, openDeviceSettings, phoneBrandGuide } from '../push';
 
 const money = (n) => 'KES ' + Math.round(n || 0).toLocaleString('en-KE');
 const TIER_ICON = { Bronze: '🥉', Silver: '🥈', Gold: '🥇', Platinum: '💎' };
@@ -53,7 +55,7 @@ export function MeScreen({ ctx }) {
 
         {custAccount?.outstandingDebt > 0 && (
           <SettingsGroup>
-            <SettingsRow icon="⚠️" tone="red" label={`Outstanding balance ${money(custAccount.outstandingDebt)}`} sub="Please clear it at the counter to keep your account in good standing." />
+            <SettingsRow icon="⚠️" tone="red" label={`Outstanding balance ${money(custAccount.outstandingDebt)}`} sub="Tap to pay it off from your wallet or by M-Pesa." onClick={() => go('debt')} />
           </SettingsGroup>
         )}
 
@@ -74,6 +76,115 @@ export function MeScreen({ ctx }) {
           <SettingsRow icon="⭐" label={t('Rate us / send feedback')} onClick={() => go('review')} />
           <SettingsRow icon="📲" label={t('Share the app')} onClick={() => go('share')} />
           <SettingsRow icon="ℹ️" label={t('About BlitzMall')} onClick={() => go('about')} />
+        </SettingsGroup>
+      </div>
+    </>
+  );
+}
+
+// ---------- DEBT / CHEI (pay down what you owe the shop) ----------
+export function DebtScreen({ ctx }) {
+  const { custFetch, API_URL, custAccount, refreshAccount, goBack, showToast } = ctx;
+  const [data, setData] = useState(null);
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState('');
+
+  const load = React.useCallback(async () => {
+    try {
+      const r = await custFetch(`${API_URL}/customer/credit/history`);
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) { setData(d); setAmount(d.outstanding ? String(d.outstanding) : ''); }
+    } catch (e) {}
+  }, [custFetch, API_URL]);
+  React.useEffect(() => { load(); }, [load]);
+
+  const outstanding = data?.outstanding ?? custAccount?.outstandingDebt ?? 0;
+  const amt = Math.max(0, Math.min(parseFloat(amount) || 0, outstanding));
+  const walletCash = custAccount?.walletBalance || 0;
+
+  const done = async (msg) => { showToast(msg); setWaiting(''); setBusy(false); await load(); if (refreshAccount) refreshAccount(); };
+
+  const payWallet = async () => {
+    if (!(amt > 0)) return;
+    setBusy(true);
+    try {
+      const r = await custFetch(`${API_URL}/customer/credit/pay-wallet`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: amt })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.success) await done(`✅ Paid ${money(d.paid)} from your wallet`);
+      else { showToast(d.error || 'Payment failed'); setBusy(false); }
+    } catch (e) { showToast('Payment failed'); setBusy(false); }
+  };
+
+  const payMpesa = async () => {
+    if (!(amt > 0)) return;
+    setBusy(true);
+    try {
+      const r = await custFetch(`${API_URL}/customer/credit/pay-mpesa`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: amt })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!(r.ok && d.success)) { showToast(d.error || 'Could not start the payment'); setBusy(false); return; }
+      setWaiting(d.simulated ? '🧪 Test server — marking paid in a moment…' : '📱 Check your phone and enter your M-Pesa PIN…');
+      const id = d.checkoutRequestId;
+      const started = Date.now();
+      const poll = async () => {
+        if (Date.now() - started > 90000) { showToast('Still waiting for M-Pesa — check back shortly'); setWaiting(''); setBusy(false); await load(); return; }
+        try {
+          const s = await custFetch(`${API_URL}/mpesa/status/${id}`);
+          const sd = await s.json().catch(() => ({}));
+          if (sd.status === 'confirmed') return done('✅ Payment received — balance updated');
+          if (sd.status === 'failed') { showToast('❌ Payment failed or cancelled'); setWaiting(''); setBusy(false); return; }
+        } catch (e) {}
+        setTimeout(poll, 2500);
+      };
+      setTimeout(poll, 2500);
+    } catch (e) { showToast('Could not start the payment'); setBusy(false); }
+  };
+
+  return (
+    <>
+      <ScreenHeader title="My balance" onBack={goBack} />
+      <div className="ui-page">
+        <div className="ui-wallet" style={{ background: outstanding > 0 ? 'linear-gradient(135deg, #ff2d2d, #ff7a1a)' : undefined }}>
+          <div className="ui-wallet-row">
+            <div><small>You owe the shop</small><b>{money(outstanding)}</b></div>
+            <div style={{ textAlign: 'right' }}><small>Wallet cash</small><b>{money(walletCash)}</b></div>
+          </div>
+        </div>
+
+        {outstanding > 0 ? (
+          <SettingsGroup title="Pay it off">
+            <div className="ui-row" style={{ display: 'block', padding: '12px 16px' }}>
+              <label style={{ fontSize: '.8rem', color: 'var(--muted)' }}>Amount to pay</label>
+              <input type="number" min="1" max={outstanding} inputMode="decimal" value={amount}
+                onChange={e => setAmount(e.target.value)}
+                style={{ width: '100%', marginTop: 6, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--line)', background: 'var(--bg-2)', color: 'var(--text)', fontSize: '1rem' }} />
+            </div>
+            {waiting ? (
+              <div className="ui-row" style={{ padding: '12px 16px', color: 'var(--orange)' }}>{waiting}</div>
+            ) : (
+              <div style={{ display: 'flex', gap: 10, padding: '4px 16px 14px' }}>
+                <PillButton onClick={payWallet} disabled={busy || !(amt > 0) || walletCash < amt}>🪙 Pay from wallet</PillButton>
+                <PillButton onClick={payMpesa} disabled={busy || !(amt > 0)}>📱 Pay by M-Pesa</PillButton>
+              </div>
+            )}
+            {walletCash < amt && <div className="ui-row" style={{ padding: '0 16px 12px', fontSize: '.78rem', color: 'var(--muted)' }}>Not enough wallet cash for this amount — top up your wallet or pay by M-Pesa.</div>}
+          </SettingsGroup>
+        ) : (
+          <SettingsGroup><SettingsRow icon="✅" tone="green" label="You're all cleared" sub="Nothing outstanding — thank you!" /></SettingsGroup>
+        )}
+
+        <SettingsGroup title="History">
+          {(data?.entries || []).length === 0 && <SettingsRow icon="🧾" label="No debts on record" />}
+          {(data?.entries || []).map(e => (
+            <SettingsRow key={e.id} icon={e.paid ? '✅' : '🧾'}
+              label={`${money(e.amount)}${e.note ? ' · ' + e.note : ''}`}
+              sub={`${e.createdAt ? new Date(e.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'short', year: 'numeric' }) : ''}${e.paid ? ' · settled' : ` · ${money(e.outstanding)} left`}`}
+              value={e.paid ? '' : money(e.outstanding)} />
+          ))}
         </SettingsGroup>
       </div>
     </>
@@ -165,14 +276,45 @@ export function EditProfileScreen({ ctx }) {
 // ---------- SETTINGS ----------
 export function SettingsScreen({ ctx }) {
   const {
-    customer, goBack, go,
+    customer, goBack, go, showToast,
     notifEnabled, enablePush, disablePush, sendTestPush, testPushBusy,
+    pushStatus, retryPush, pushOffers, setPushOffers,
     perfMode, setPerfMode, defaultArea, setDefaultArea, lang, switchLanguage,
     pendingOfflineOrders, syncOfflineOrders, clearCachedData,
     update, bundleVersion, isNativeApp, isDesktopApp,
     shopInfo, signOut, signOutEverywhere, exitApp, appLock
   } = ctx;
   const [confirm, setConfirm] = useState(null); // 'signout' | 'everywhere' | 'clear' | 'exit'
+  // What the phone itself reports (APK 13+): notifications allowed, battery
+  // limits, maker — refreshed when the shopper comes back from phone settings.
+  const [device, setDevice] = useState({ available: false });
+  const [guideOpen, setGuideOpen] = useState(false);
+  useEffect(() => {
+    if (!isNativeApp) return;
+    let alive = true;
+    const load = () => deviceAlertsStatus().then(s => { if (alive) setDevice(s); }).catch(() => {});
+    load();
+    const onVis = () => { try { if (!document.hidden) load(); } catch (e) {} };
+    try { document.addEventListener('visibilitychange', onVis); } catch (e) {}
+    return () => {
+      alive = false;
+      try { document.removeEventListener('visibilitychange', onVis); } catch (e) {}
+    };
+  }, [isNativeApp]);
+  const guide = phoneBrandGuide(device.manufacturer);
+  const openSettings = async (which) => {
+    const opened = await openDeviceSettings(which);
+    if (!opened) showToast(t("Couldn't open it — please open your phone's Settings app"));
+  };
+  const pushSub = {
+    on: t('On'),
+    blocked: isNativeApp
+      ? t('Blocked — allow notifications for BlitzMall in phone settings')
+      : t('Blocked — allow notifications for this site in your browser settings'),
+    not_registered: t('Not registered — tap to retry'),
+    in_app: t('On while BlitzMall is open'),
+    off: t('Off')
+  }[pushStatus] || (notifEnabled ? t('On') : t('Off'));
   const phoneDigits = (shopInfo?.phone || '').replace(/[^0-9]/g, '');
   const intl = phoneDigits.startsWith('0') ? '254' + phoneDigits.slice(1) : phoneDigits;
   const mapsUrl = shopInfo?.coords ? `https://www.google.com/maps/dir/?api=1&destination=${shopInfo.coords.lat},${shopInfo.coords.lng}` : null;
@@ -196,10 +338,35 @@ export function SettingsScreen({ ctx }) {
         )}
 
         <SettingsGroup title={t('Notifications')} footer={t('Order updates, payment confirmations, prizes and new offers.')}>
-          <SettingsRow icon="🔔" tone="gold" label={t('Push notifications')} sub={notifEnabled ? 'On for this device' : 'Off'}
-            right={<Toggle checked={notifEnabled} label={t('Push notifications')} onChange={(v) => (v ? enablePush() : disablePush())} />} />
+          <SettingsRow icon="🔔" tone="gold" label={t('Push notifications')} sub={pushSub}
+            right={<>
+              {pushStatus === 'not_registered' && <PillButton kind="ghost" onClick={retryPush}>{t('Retry')}</PillButton>}
+              {pushStatus === 'blocked' && device.available && <PillButton kind="ghost" onClick={() => openSettings('notifications')}>{t('Open settings')}</PillButton>}
+              <Toggle checked={notifEnabled} label={t('Push notifications')} onChange={(v) => (v ? enablePush() : disablePush())} />
+            </>} />
+          <SettingsRow icon="🏷️" tone="orange" label={t('Deals & offers')} sub={t('Flash sales, coupons and happy hours')} disabled={!notifEnabled}
+            right={<Toggle checked={!!pushOffers && notifEnabled} disabled={!notifEnabled} label={t('Deals & offers')} onChange={setPushOffers} />} />
           <SettingsRow icon="🧪" label={t('Send a test notification')} sub={t('Check that alerts reach this device')}
             right={<PillButton kind="ghost" disabled={!notifEnabled || testPushBusy} onClick={sendTestPush}>{testPushBusy ? 'Sending…' : 'Test'}</PillButton>} />
+          {isNativeApp && (
+            <SettingsRow icon="🔋" tone="green" label={t('Get alerts when the app is closed')}
+              sub={device.available && device.ignoringBatteryOptimizations ? t('Battery has no limits for BlitzMall ✅') : t('Some phones block alerts when you close the app')}
+              onClick={() => setGuideOpen(o => !o)} />
+          )}
+          {isNativeApp && guideOpen && (
+            <div className="ui-prose">
+              <p><b>{guide.brand}</b></p>
+              <ol style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {guide.steps.map((step, i) => <li key={i} style={{ marginTop: 4 }}>{t(step)}</li>)}
+              </ol>
+              {device.available && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                  <PillButton kind="ghost" onClick={() => openSettings('battery')}>{t('Battery: allow background')}</PillButton>
+                  <PillButton kind="ghost" onClick={() => openSettings('autostart')}>{t('Auto-start')}</PillButton>
+                </div>
+              )}
+            </div>
+          )}
         </SettingsGroup>
 
         <SettingsGroup title={t('Shopping')} footer="Pre-selected at checkout. Mall Area delivery is free; standard delivery starts at KES 150 and baskets over KES 1,500 ride free.">
@@ -237,7 +404,7 @@ export function SettingsScreen({ ctx }) {
 
         <SettingsGroup title={t('Help & support')}>
           {phoneDigits && <SettingsRow icon="📞" tone="green" label={t('Call the shop')} value={shopInfo.phone} onClick={() => open(`tel:${phoneDigits}`)} />}
-          {phoneDigits && <SettingsRow icon="💬" tone="green" label={t('Chat on WhatsApp')} onClick={() => open(`https://wa.me/${intl}`)} />}
+          {phoneDigits && <SettingsRow icon="💬" tone="green" label={t('Chat on WhatsApp')} onClick={() => open(waLink(intl))} />}
           {mapsUrl && <SettingsRow icon="📍" tone="red" label={t('Directions to Blitz Mall')} sub={shopInfo?.location || 'Matunda, Kakamega'} onClick={() => open(mapsUrl)} />}
           <SettingsRow icon="⭐" tone="gold" label={t('Rate us / send feedback')} onClick={() => go('review')} />
           <SettingsRow icon="📲" label={t('Share the app')} onClick={() => go('share')} />
@@ -255,9 +422,9 @@ export function SettingsScreen({ ctx }) {
         </SettingsGroup>
       </div>
 
-      <ConfirmSheet open={confirm === 'signout'} title={t('Sign out?')} message="Your points, wallet and orders stay on your number — sign back in any time with a code." confirmLabel="Sign out" danger
+      <ConfirmSheet open={confirm === 'signout'} title={t('Sign out?')} message="Your points, wallet and orders stay on your number — sign back in any time with your PIN." confirmLabel="Sign out" danger
         onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); signOut(); }} />
-      <ConfirmSheet open={confirm === 'everywhere'} title={t('Sign out of all devices?')} message="Every phone, PC and browser signed in with this number will need a new code." confirmLabel="Sign out everywhere" danger
+      <ConfirmSheet open={confirm === 'everywhere'} title={t('Sign out of all devices?')} message="Every phone, PC and browser signed in with this number will need your PIN again." confirmLabel="Sign out everywhere" danger
         onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); signOutEverywhere(); }} />
       <ConfirmSheet open={confirm === 'clear'} title={t('Clear cached data?')} message="Products and order history are downloaded again. Your cart and account are kept." confirmLabel="Clear"
         onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); clearCachedData(); }} />
@@ -268,6 +435,91 @@ export function SettingsScreen({ ctx }) {
 }
 
 // ---------- ABOUT ----------
+// Kenya Data Protection Act: download what the shop holds, or delete the account.
+function DataRightsGroup({ ctx }) {
+  const { custFetch, API_URL, showToast, signOut, customer } = ctx;
+  const [busy, setBusy] = useState('');
+  const [del, setDel] = useState(null); // null | { blockers: [] }
+  const [pin, setPin] = useState('');
+  const [err, setErr] = useState('');
+  if (!customer || !custFetch) return null;
+
+  const download = async () => {
+    setBusy('export');
+    try {
+      const r = await custFetch(`${API_URL}/customer/my-data`);
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d) { showToast((d && d.error) || 'Could not prepare your data'); return; }
+      const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `blitzmall-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('📄 Your data was downloaded');
+    } catch (e) { showToast('Could not download — check your connection'); }
+    finally { setBusy(''); }
+  };
+
+  const startDelete = async () => {
+    setBusy('check'); setErr(''); setPin('');
+    try {
+      const r = await custFetch(`${API_URL}/customer/delete-account`);
+      const d = await r.json().catch(() => ({}));
+      setDel({ blockers: Array.isArray(d.blockers) ? d.blockers : [] });
+    } catch (e) { showToast('Could not check your account — try again'); }
+    finally { setBusy(''); }
+  };
+
+  const confirmDelete = async () => {
+    if (!/^\d{4,6}$/.test(pin)) { setErr('Enter your 4–6 digit PIN'); return; }
+    setBusy('delete'); setErr('');
+    try {
+      const r = await custFetch(`${API_URL}/customer/delete-account`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.success) { setErr(d.error || 'Could not delete the account'); if (Array.isArray(d.blockers)) setDel({ blockers: d.blockers }); return; }
+      setDel(null);
+      showToast('Your account was deleted. Goodbye 👋');
+      signOut && signOut();
+    } catch (e) { setErr('Could not reach the shop — try again'); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <>
+      <SettingsGroup title={t('Your data')} footer="Kenya's Data Protection Act gives you the right to see and delete your personal data.">
+        <SettingsRow icon="📄" label={t('Download my data')} sub={t('Everything the shop holds about you, as a file')} onClick={busy ? undefined : download} right={busy === 'export' ? <span className="ui-muted">…</span> : null} />
+        <SettingsRow icon="🗑️" label={t('Delete my account')} danger onClick={busy ? undefined : startDelete} right={busy === 'check' ? <span className="ui-muted">…</span> : null} />
+      </SettingsGroup>
+      {del && (
+        <div className="ui-sheet-backdrop" onClick={() => setDel(null)}>
+          <div className="ui-sheet" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <h3>{t('Delete my account?')}</h3>
+            {del.blockers.length > 0 ? (
+              <>
+                <p>Please sort these out first:</p>
+                <ul style={{ margin: '6px 0 0 18px', lineHeight: 1.5 }}>{del.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul>
+                <div className="ui-sheet-actions"><button type="button" className="ui-pill primary" onClick={() => setDel(null)}>OK</button></div>
+              </>
+            ) : (
+              <>
+                <p>Your name, number, points, vouchers, saved baskets and chats are deleted for good. Receipts the shop must keep for tax stay, without your name or number. This can't be undone.</p>
+                <input type="password" inputMode="numeric" autoComplete="current-password" maxLength={6} placeholder="Your PIN" value={pin}
+                  onChange={e => setPin(e.target.value.replace(/\D/g, ''))} style={{ width: '100%', marginTop: 10, padding: '10px 12px', borderRadius: 10, fontSize: '1rem' }} />
+                {err && <p style={{ color: '#ff6b6b', marginTop: 6 }}>{err}</p>}
+                <div className="ui-sheet-actions">
+                  <button type="button" className="ui-pill ghost" onClick={() => setDel(null)}>Cancel</button>
+                  <button type="button" className="ui-pill danger" disabled={busy === 'delete'} onClick={confirmDelete}>{busy === 'delete' ? 'Deleting…' : 'Delete for good'}</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function AboutScreen({ ctx }) {
   const { goBack, BlitzLogo, update } = ctx;
   return (
@@ -282,17 +534,20 @@ export function AboutScreen({ ctx }) {
         </div>
         <SettingsGroup title={t('Privacy')}>
           <div className="ui-prose">
-            <p><b>What we keep.</b> Your name, phone number, delivery addresses and map pin you choose to share, your orders, loyalty points, wallet and vouchers.</p>
-            <p style={{ marginTop: 8 }}><b>Why.</b> To deliver your orders, run the loyalty programme and send the notifications you switch on. We never sell your data.</p>
-            <p style={{ marginTop: 8 }}><b>Your account is your number.</b> Signing in always needs a one-time code sent to that phone. You can sign out of every device from Settings.</p>
+            <p><b>What we keep.</b> Your name, phone number, delivery addresses and map pin you choose to share, your orders, loyalty points, wallet, vouchers, shop credit, and your chats with the shop assistant.</p>
+            <p style={{ marginTop: 8 }}><b>Why.</b> To deliver your orders, run the loyalty programme, keep the accounts the law requires (KRA) and send the notifications and WhatsApp messages you switch on. We never sell your data.</p>
+            <p style={{ marginTop: 8 }}><b>How long.</b> Assistant chats and message copies are deleted after a year, in-app notifications after six months. Sales records are kept as tax law requires.</p>
+            <p style={{ marginTop: 8 }}><b>Your account is your number.</b> Signing in needs your phone number and your PIN, which is stored scrambled so even the shop can't read it. You can sign out of every device from Settings.</p>
             <p style={{ marginTop: 8 }}><b>Payments.</b> M-Pesa payments are confirmed directly with Safaricom; we never see your M-Pesa PIN.</p>
+            <p style={{ marginTop: 8 }}><b>Your rights.</b> Under Kenya's Data Protection Act you can see, correct or delete your data — use the buttons below, edit your profile, or ask the shop.</p>
           </div>
         </SettingsGroup>
         <SettingsGroup title={t('Terms')}>
           <div className="ui-prose">
-            <p>Prices and stock are confirmed when you check out. Delivery outside the Mall Area is confirmed by the shop before dispatch. Vouchers and wallet cash are tied to your number, are not transferable and have no cash value. Points are earned on delivered orders (1 point per KES 200) and are removed if an order is cancelled or refunded.</p>
+            <p>Prices and stock are confirmed when you check out. Delivery outside the Mall Area is confirmed by the shop before dispatch. Vouchers and wallet cash are tied to your number, can only be spent at Blitz Mall, are not transferable and can't be paid out as cash; a wallet holds at most KES 20,000. Points are earned on delivered orders (1 point per KES 200) and are removed if an order is cancelled or refunded.</p>
           </div>
         </SettingsGroup>
+        <DataRightsGroup ctx={ctx} />
         <p className="ui-group-footer" style={{ textAlign: 'center', marginTop: 18 }}>© {new Date().getFullYear()} Blitz Mall. Made in Kenya 🇰🇪</p>
       </div>
     </>

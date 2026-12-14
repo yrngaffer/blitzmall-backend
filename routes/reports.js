@@ -1,5 +1,6 @@
 // Dashboard summary, predictions, export, audit log and record cleanup.
 const { auditLog, authenticate, authorize, branchFilter, hasPermission, requirePermission } = require('../lib/auth');
+const { addMoney, mulMoney, subMoney, toCents, fromCents } = require('../lib/money');
 const { requireReauth } = require('../lib/mfa');
 const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
@@ -24,19 +25,21 @@ module.exports = function register(app) {
       const periods = { today: startToday, week: startWeek, month: startMonth, year: startYear, all: new Date(0) };
       const inP = (d, s) => new Date(d) >= s;
       const calc = (start) => {
-        let revenue = 0, profit = 0, cash = 0, mpesa = 0, count = 0;
-        for (const s of sales) { if (!inP(s.createdAt, start)) continue; count++; revenue += s.total || 0; profit += s.profit || 0; if (s.paymentMethod === 'cash') cash += s.total || 0; else if (s.paymentMethod === 'mpesa') mpesa += s.total || 0; else if (s.paymentMethod === 'split') { cash += s.cashPart || 0; mpesa += s.mpesaPart || 0; } }
+        // Whole cents while adding up; shillings (2 d.p.) in the answer.
+        const c = toCents;
+        let revenue = 0, profit = 0, cash = 0, mpesa = 0, airtel = 0, count = 0;
+        for (const s of sales) { if (!inP(s.createdAt, start)) continue; count++; revenue += c(s.total); profit += c(s.profit); if (s.paymentMethod === 'cash') cash += c(s.total); else if (s.paymentMethod === 'mpesa') mpesa += c(s.total); else if (s.paymentMethod === 'airtel') airtel += c(s.total); else if (s.paymentMethod === 'split') { cash += c(s.cashPart); mpesa += c(s.mpesaPart); } }
         for (const o of orders) {
           if (o.status === 'cancelled') continue;
           if (!inP(o.createdAt, start)) continue;
           count++;
-          revenue += o.totalPrice || 0;
-          profit += orderProfit(o, costById);
-          if (o.paymentMethod === 'mpesa') mpesa += o.totalPrice || 0;
-          else cash += o.totalPrice || 0;
+          revenue += c(o.totalPrice);
+          profit += c(orderProfit(o, costById));
+          if (o.paymentMethod === 'mpesa') mpesa += c(o.totalPrice);
+          else cash += c(o.totalPrice);
         }
-        let exp = 0; for (const e of expenses) if (inP(e.createdAt, start)) exp += e.amount || 0;
-        return { revenue, profit, expenses: exp, net: profit - exp, cash, mpesa, count };
+        let exp = 0; for (const e of expenses) if (inP(e.createdAt, start)) exp += c(e.amount);
+        return { revenue: fromCents(revenue), profit: fromCents(profit), expenses: fromCents(exp), net: fromCents(profit - exp), cash: fromCents(cash), mpesa: fromCents(mpesa), airtel: fromCents(airtel), count };
       };
       const summary = {}; for (const k in periods) summary[k] = calc(periods[k]);
       const tally = {};
@@ -75,6 +78,60 @@ module.exports = function register(app) {
     } catch (err) { console.error(err); res.status(500).json({ error: 'Failed' }); }
   });
 
+  // Owner insights: repeat-customer rate, peak hours/days, and profit by
+  // product (best earners + slow movers) over a window. Read-only; records perm.
+  app.get('/api/admin/insights', authenticate, requirePermission('records', 'expenses'), async (req, res) => {
+    try {
+      const days = Math.max(1, Math.min(365, parseInt(req.query.days, 10) || 30));
+      const since = new Date(Date.now() - days * 86400000);
+      const filter = branchFilter(req);
+      const [allSales, allOrders, products] = await Promise.all([
+        col.sales.find(filter).toArray(), col.orders.find(filter).toArray(), col.products.find(filter).toArray()
+      ]);
+      const sales = liveSales(allSales).filter(s => new Date(s.createdAt) >= since);
+      const orders = allOrders.filter(o => o.status !== 'cancelled' && new Date(o.createdAt) >= since);
+      const costById = costMap(await col.products.find().toArray());
+
+      // Repeat-customer rate from orders (which carry a customer phone).
+      const ordersByPhone = {};
+      for (const o of orders) if (o.customerId) ordersByPhone[o.customerId] = (ordersByPhone[o.customerId] || 0) + 1;
+      const buyers = Object.keys(ordersByPhone).length;
+      const repeat = Object.values(ordersByPhone).filter(n => n >= 2).length;
+      const repeatRate = buyers ? Math.round((repeat / buyers) * 100) : 0;
+
+      // Peak hours (0–23) and days of week from every transaction.
+      const hours = Array.from({ length: 24 }, (_, h) => ({ hour: h, count: 0 }));
+      const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const dowCount = DOW.map((d) => ({ day: d, count: 0 }));
+      const bump = (d) => { const t = new Date(d); if (!isNaN(t)) { hours[t.getHours()].count++; dowCount[t.getDay()].count++; } };
+      for (const s of sales) bump(s.createdAt);
+      for (const o of orders) bump(o.createdAt);
+
+      // Profit by product across sales + delivered-path orders.
+      const prof = {};
+      const addLine = (name, qty, price, buying) => {
+        if (!name) return;
+        const p = prof[name] || (prof[name] = { name, qty: 0, revenue: 0, profit: 0 });
+        p.qty += qty; p.revenue = addMoney(p.revenue, mulMoney(price, qty)); p.profit = addMoney(p.profit, subMoney(mulMoney(price, qty), mulMoney(buying, qty)));
+      };
+      for (const s of sales) for (const it of (s.items || [])) addLine(it.name, it.qty || 0, it.price || 0, it.buyingPrice || 0);
+      for (const o of orders) for (const it of (o.items || [])) addLine(it.name, it.quantity || it.qty || 0, it.price || 0, it.buyingPrice || (costById.get(String(it._id || it.id || it.productId)) || 0));
+      const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      const byProfit = Object.values(prof).map(p => ({ ...p, revenue: round2(p.revenue), profit: round2(p.profit) }));
+      const topProfit = [...byProfit].sort((a, b) => b.profit - a.profit).slice(0, 8);
+
+      // Slow movers: in-stock products that sold little or nothing in the window.
+      const soldQty = {}; for (const p of byProfit) soldQty[p.name] = p.qty;
+      const slowMovers = products
+        .filter(p => typeof p.stock === 'number' && p.stock > 0)
+        .map(p => ({ name: p.name, stock: p.stock, sold: soldQty[p.name] || 0 }))
+        .sort((a, b) => a.sold - b.sold)
+        .slice(0, 8);
+
+      res.json({ days, repeatRate, buyers, repeatBuyers: repeat, hours, dow: dowCount, topProfit, slowMovers });
+    } catch (e) { console.error('insights failed:', e); res.status(500).json({ error: 'Failed to build insights' }); }
+  });
+
   // ===== EXPORT =====
   app.get('/api/admin/export', authenticate, authorize('owner'), async (req, res) => {
     try {
@@ -82,7 +139,7 @@ module.exports = function register(app) {
         col.products.find().toArray(), col.orders.find().toArray(), col.sales.find().toArray(),
         col.expenses.find().toArray(), col.credit.find().toArray(), col.reviews.find().toArray(), col.staff.find().toArray(),
       ]);
-      res.json({ shop: 'Brilliant / Blitz Mall', exportedAt: new Date(), products, orders, sales, expenses, credit, reviews, staff });
+      res.json({ shop: 'Blitz Mall', exportedAt: new Date(), products, orders, sales, expenses, credit, reviews, staff });
     } catch (e) { console.error('Failed to export:', e); res.status(500).json({ error: 'Failed to export' }); }
   });
 
@@ -150,7 +207,7 @@ module.exports = function register(app) {
       // ledger — use Customers → Delete (archived, per account) instead.
       if (types.includes('loyalty')) {
         const held = (await col.loyalty.find({ walletBalance: { $gt: 0 } }).toArray())
-          .reduce((s, l) => s + (l.walletBalance || 0), 0);
+          .reduce((s, l) => addMoney(s, l.walletBalance || 0), 0);
         if (held > 0) {
           auditLog(req, 'records_delete_refused', `Refused to wipe loyalty cards holding KES ${Math.round(held * 100) / 100} of customer wallet cash`);
           return res.status(409).json({ error: `Customers still hold KES ${Math.round(held * 100) / 100} of wallet cash on their loyalty cards. That money is owed to them — remove accounts one by one from Customers (archived) instead.` });

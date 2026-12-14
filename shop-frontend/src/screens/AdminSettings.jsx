@@ -1,9 +1,10 @@
 // Blitz Mall HQ → Settings. One place for everything about THIS device and
 // THIS staff account (the other tabs are about the shop): account & security,
 // notifications, display, server connection, updates and about.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SettingsGroup, SettingsRow, Toggle, PillButton, ConfirmSheet } from '../components/SettingsKit';
 import { APP_VERSION } from '../version.generated';
+import { deviceAlertsStatus, openDeviceSettings, phoneBrandGuide, pushPermission } from '../push';
 
 const LIVE_API = 'https://blitzmall-backend.onrender.com/api';
 const isNative = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
@@ -15,7 +16,7 @@ export default function AdminSettings({ ctx }) {
   const {
     API_URL, user, branchName, authGet, authPost, askReauth, logout, onTokenRefreshed, onUserChanged, onExit,
     muted, setMuted, showBanner, setShowBanner, perfMode, setPerfMode,
-    pushStatus, sendStaffTestPush, staffPushRegistered, appLock
+    pushStatus, sendStaffTestPush, staffPushRegistered, staffPushReason, retryStaffPush, unregisterStaffPush, appLock
   } = ctx;
 
   // ----- account & security -----
@@ -127,6 +128,9 @@ export default function AdminSettings({ ctx }) {
   };
 
   const signOutEverywhere = async () => {
+    // Drop this device's staff alerts while the session still works —
+    // logout-all ends it, and the unregister in logout() would then be refused.
+    try { if (unregisterStaffPush) await unregisterStaffPush(); } catch (e) {}
     try { await authPost(API_URL + '/admin/me/logout-all', {}); } catch (e) {}
     logout();
   };
@@ -134,8 +138,82 @@ export default function AdminSettings({ ctx }) {
   // ----- desktop notifications (PC / browser) -----
   const [osPermission, setOsPermission] = useState(() => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'));
   const askOsPermission = async () => {
-    try { const p = await Notification.requestPermission(); setOsPermission(p); } catch (e) {}
+    try {
+      const p = await Notification.requestPermission();
+      setOsPermission(p);
+      if (p === 'granted' && retryStaffPush && !desktop()) retryStaffPush(); // push can register now too
+    } catch (e) {}
   };
+
+  // ----- push on this device (staff alerts) -----
+  const onPc = !!desktop();
+  const [phoneAlerts, setPhoneAlerts] = useState(null); // deviceAlertsStatus() — Android app 13+
+  const [srvPush, setSrvPush] = useState(null);         // /notifications/status
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [pushMsg, setPushMsg] = useState('');
+  const [testBusy, setTestBusy] = useState(false);
+  // Latest reason/retry for the listener below, which is set up once.
+  const pushRef = useRef({});
+  pushRef.current = { staffPushReason, retryStaffPush };
+  useEffect(() => {
+    let alive = true;
+    const refresh = async () => {
+      if (isNative()) {
+        const st = await deviceAlertsStatus();
+        if (alive) setPhoneAlerts(st);
+      }
+      // Back from the phone/browser settings with notifications now allowed: register.
+      const { staffPushReason: reason, retryStaffPush: retry } = pushRef.current;
+      if ((reason === 'denied' || reason === 'not_asked') && retry && !desktop() && (await pushPermission()) === 'granted' && alive) retry();
+    };
+    refresh();
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { alive = false; document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
+
+  const runPushTest = async () => {
+    if (testBusy || !sendStaffTestPush) return;
+    setTestBusy(true); setPushMsg('');
+    try { const m = await sendStaffTestPush(); if (m) setPushMsg(m); } catch (e) {}
+    setTestBusy(false);
+  };
+  const turnOnPush = async () => {
+    setPushMsg('');
+    // Browsers only show the permission prompt from a tap, so ask right here.
+    if (!isNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try { setOsPermission(await Notification.requestPermission()); } catch (e) {}
+    }
+    if (retryStaffPush) retryStaffPush();
+  };
+  const openPhoneSettings = async (which) => {
+    setPushMsg('');
+    const opened = await openDeviceSettings(which);
+    if (!opened) setPushMsg("Open your phone's Settings → Apps → BlitzMall to change this.");
+  };
+
+  const pushBlocked = !onPc && (staffPushReason === 'denied' || !!(phoneAlerts && phoneAlerts.available && phoneAlerts.notificationsEnabled === false));
+  const fcmInfo = srvPush || pushStatus;
+  let pushSub;
+  if (onPc) pushSub = 'This PC shows shop alerts as Windows notifications while BlitzMall runs — it stays in the tray when the window is closed';
+  else if (pushBlocked) pushSub = isNative() ? 'Blocked — allow notifications for BlitzMall in phone settings' : 'Blocked — allow notifications for this site in your browser settings';
+  else if (staffPushReason === 'ok' && staffPushRegistered) {
+    pushSub = fcmInfo && fcmInfo.serverFcmConfigured === false
+      ? 'Registered — but server push is not configured yet (the in-app feed still works)'
+      : 'On — new orders, payments and stock alerts reach this device';
+  } else if (!staffPushReason) pushSub = 'Checking…';
+  else if (staffPushReason === 'not_asked') pushSub = 'Off — tap Turn on to get alerts on this device';
+  else if (staffPushReason === 'unsupported') pushSub = "This browser can't get push alerts — use the Android app or the PC app";
+  else if (staffPushReason === 'not_configured') pushSub = "Push isn't set up for the web version — use the Android app or the PC app";
+  else if (staffPushReason === 'session_expired') pushSub = 'Sign in again to get alerts on this device';
+  else pushSub = 'Not registered — tap Retry';
+  let pushFix = null;
+  if (onPc) pushFix = null;
+  else if (pushBlocked) pushFix = phoneAlerts && phoneAlerts.available ? <PillButton onClick={() => openPhoneSettings('notifications')}>Open settings</PillButton> : null;
+  else if (staffPushReason === 'not_asked') pushFix = <PillButton onClick={turnOnPush}>Turn on</PillButton>;
+  else if (staffPushReason === 'error') pushFix = <PillButton onClick={turnOnPush}>Retry</PillButton>;
+  // The closed-app guide is for the Android app only (phone makers' battery savers).
+  const guide = isNative() ? phoneBrandGuide(phoneAlerts && phoneAlerts.manufacturer) : null;
 
   // ----- updates -----
   const [desktopInfo, setDesktopInfo] = useState(null);
@@ -169,6 +247,7 @@ export default function AdminSettings({ ctx }) {
       });
     }
     fetch(API_URL + '/health').then(r => r.json()).then(setServer).catch(() => setServer({ ok: false }));
+    fetch(API_URL + '/notifications/status').then(r => r.json()).then(d => setSrvPush(d && typeof d === 'object' ? d : null)).catch(() => {});
     return () => { try { off && off(); } catch (e) {} };
   }, [API_URL]);
 
@@ -315,8 +394,33 @@ export default function AdminSettings({ ctx }) {
           <SettingsRow icon="🖥️" tone="blue" label="Desktop pop-ups" sub={osPermission === 'granted' ? 'Allowed on this computer' : osPermission === 'denied' ? 'Blocked — allow notifications in Windows/browser settings' : 'Not enabled yet'}
             right={osPermission === 'default' ? <PillButton onClick={askOsPermission}>Allow</PillButton> : null} />
         )}
-        <SettingsRow icon="📲" tone="green" label="Push on this device" sub={staffPushRegistered ? 'Registered for staff alerts' : (pushStatus && !pushStatus.serverFcmConfigured ? 'Server push not configured yet — the in-app feed still works' : 'Registers automatically after sign-in')}
-          right={<PillButton kind="ghost" onClick={sendStaffTestPush}>Send test</PillButton>} />
+        <SettingsRow icon="📲" tone={pushBlocked || staffPushReason === 'error' ? 'red' : 'green'} label={onPc ? 'Alerts on this PC' : 'Push on this device'} sub={pushSub}
+          right={<span style={{ display: 'flex', gap: 8 }}>
+            {pushFix}
+            <PillButton kind="ghost" onClick={runPushTest} disabled={testBusy}>{testBusy ? 'Sending…' : 'Send test'}</PillButton>
+          </span>} />
+        {pushMsg && <SettingsRow label={pushMsg} />}
+        {guide && (
+          <SettingsRow icon="🔋" tone="orange" label="Get alerts when the app is closed"
+            sub={phoneAlerts && phoneAlerts.available && phoneAlerts.ignoringBatteryOptimizations
+              ? `Battery: unrestricted ✓ · ${guide.brand} — check auto-start too`
+              : `${guide.brand} phones can stop alerts once the app is swiped away — ${guide.steps.length} quick fixes`}
+            onClick={() => setGuideOpen(o => !o)} />
+        )}
+        {guide && guideOpen && (
+          <div className="ui-field">
+            <label>{guide.brand}: do this once</label>
+            <ol style={{ margin: 0, paddingLeft: 20, fontSize: '.85rem', lineHeight: 1.5 }}>
+              {guide.steps.map((step, i) => <li key={i}>{step}</li>)}
+            </ol>
+            {phoneAlerts && phoneAlerts.available && (
+              <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                <PillButton kind="ghost" onClick={() => openPhoneSettings('battery')}>Battery: allow background</PillButton>
+                <PillButton kind="ghost" onClick={() => openPhoneSettings('autostart')}>Auto-start</PillButton>
+              </span>
+            )}
+          </div>
+        )}
       </SettingsGroup>
 
       <SettingsGroup title="Display">
@@ -326,7 +430,7 @@ export default function AdminSettings({ ctx }) {
 
       {desktop() && (
         <SettingsGroup title="Desktop app">
-          <SettingsRow icon="🚀" tone="orange" label="Open when Windows starts" sub="Blitz Mall HQ launches automatically at login"
+          <SettingsRow icon="🚀" tone="orange" label="Open when Windows starts" sub="Starts in the tray when you sign in to Windows, so alerts arrive from the start"
             right={openAtLogin === null ? null : <Toggle checked={openAtLogin} label="Open at login" onChange={toggleOpenAtLogin} />} />
           {closeToTray !== null && (
             <SettingsRow icon="📥" tone="blue" label="Keep running when closed" sub="Closing the window tucks BlitzMall into the system tray so order and stock alerts keep arriving"

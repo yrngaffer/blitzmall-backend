@@ -4,7 +4,7 @@ const { ObjectId } = require('mongodb');
 const { auditLog, authenticate, authorize, forgetStaffSession, signStaffToken } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { authLimiter } = require('../lib/limiters');
-const { sendPushToStaff } = require('../lib/notifications');
+const { sendPushToOwners } = require('../lib/notifications');
 const { idFilter } = require('../lib/util');
 const {
   MFA_ROLES, ENROL_WINDOW_MS, MFA_PRIVATE_FIELDS, clearFailedAttempts, lockedForMs, lockedMessage, newEnrolment,
@@ -130,7 +130,7 @@ module.exports = function register(app) {
       await clearFailedAttempts(user);
       if (r.method === 'recovery') {
         auditLog(req, 'mfa_recovery_code_used', `${user.username} signed in with a recovery code (${r.recoveryLeft} left)`, user.username);
-        sendPushToStaff('🔑 Recovery code used', `"${user.username}" signed in with a one-time recovery code (${r.recoveryLeft} left).`);
+        sendPushToOwners('🔑 Recovery code used', `"${user.username}" signed in with a one-time recovery code (${r.recoveryLeft} left).`);
       }
       auditLog(req, 'login_success', `${user.username} (${user.role}) signed in with ${r.method === 'recovery' ? 'a recovery code' : 'an authenticator code'}`, user.username);
       res.json({ success: true, token: signStaffToken(user), user: publicUser(user), ...(r.method === 'recovery' ? { recoveryCodesLeft: r.recoveryLeft } : {}) });

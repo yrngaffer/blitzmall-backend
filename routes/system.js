@@ -38,6 +38,9 @@ function apkSha256(latest) {
 const APP_VERSION = (() => {
   try { return require(path.join(ROOT, 'shop-frontend/package.json')).version; } catch (e) { return 'unknown'; }
 })();
+// When this server process started: /api/health reports it so a sleeping or
+// restarted Render instance (which skips scheduled pushes) is easy to spot.
+const STARTED_AT = new Date();
 const otaVersion = () => {
   try { return JSON.parse(fs.readFileSync(OTA_LATEST, 'utf8')).version || null; } catch (e) { return null; }
 };
@@ -154,7 +157,9 @@ module.exports = function register(app) {
       devServer: process.env.DEV_SERVER === '1',
       // Optional SMS copy of the owner's closing report (no secrets).
       sms: { configured: !!(process.env.AT_USERNAME && process.env.AT_API_KEY), senderId: !!process.env.AT_SENDER_ID },
-      time: new Date().toISOString()
+      time: new Date().toISOString(),
+      startedAt: STARTED_AT.toISOString(),
+      uptimeSec: Math.round((Date.now() - STARTED_AT.getTime()) / 1000)
     });
   });
 };

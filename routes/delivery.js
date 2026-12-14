@@ -63,6 +63,10 @@ module.exports = function register(app) {
       }
       await col.orders.updateOne({ _id: order._id }, { $set: { rider } });
       if (rider) sendPushToStaffUser(rider.username, '🛵 New delivery', `Order #${String(order._id).slice(-6)} — ${order.deliveryLocation || 'see the app'}`, { tab: 'deliveries' });
+      // Tell the customer who is bringing it (not again when the same rider is re-saved).
+      if (rider && order.customerId && !(order.rider && order.rider.userId === rider.userId)) {
+        sendPushToPhone(order.customerId, '🛵 Rider assigned', `${rider.name || 'Your rider'} will deliver your order`, { screen: 'orders' });
+      }
       auditLog(req, 'rider_assigned', `Order ${req.params.orderId} → ${rider ? rider.name : 'unassigned'}`);
       res.json({ success: true, rider });
     } catch (e) { sendErr(res, e, 'Failed to assign rider'); }
