@@ -6,6 +6,7 @@ import { t, getLanguage, setLanguage } from './i18n';
 import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel, applyBundles } from './pricing';
 import { SlotPicker, WalletTopUp, ProductReviews, Stars } from './CustomerExtras';
 import { MeScreen, DebtScreen, RewardsScreen, SettingsScreen, EditProfileScreen, AboutScreen } from './screens/CustomerScreens';
+import { RepeatOrdersScreen, LayawayScreen } from './screens/CustomerMore';
 import { ConfirmSheet } from './components/SettingsKit';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { Capacitor } from '@capacitor/core';
@@ -74,7 +75,7 @@ const PUSH_CARD_KEY = 'blitz_push_card_dismissed_at';  // Home "turn on alerts" 
 const OLD_APK_BANNER_KEY = 'blitz_old_apk_banner_at';  // Home "update the app" banner
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // A data.screen from a customer push → the screen it opens.
-const PUSH_SCREENS = { orders: 'orders', offers: 'offers', rewards: 'rewards', home: 'home' };
+const PUSH_SCREENS = { orders: 'orders', offers: 'offers', rewards: 'rewards', home: 'home', 'repeat-orders': 'repeat-orders', layaway: 'layaway', profile: 'profile' };
 const pushTurnedOff = () => { try { return localStorage.getItem('blitz_push_enabled') === 'false'; } catch (e) { return false; } };
 const pushOffersOn = () => { try { return localStorage.getItem(PUSH_OFFERS_KEY) !== 'false'; } catch (e) { return true; } };
 const dismissedRecently = (key) => {
@@ -2744,7 +2745,7 @@ function App() {
     { id: 'offers', icon: '🏷️', label: t('Offers'), on: ['offers'] },
     { id: 'cart', icon: '🛒', label: t('Cart'), on: ['cart', 'checkout'], dot: cartCount > 0 },
     { id: 'orders', icon: '📦', label: t('Orders'), on: ['orders'] },
-    { id: 'profile', icon: '👤', label: t('Me'), on: ['profile', 'settings', 'rewards', 'edit-profile', 'about', 'favorites', 'referral', 'review', 'share'] },
+    { id: 'profile', icon: '👤', label: t('Me'), on: ['profile', 'settings', 'rewards', 'edit-profile', 'about', 'favorites', 'referral', 'review', 'share', 'repeat-orders', 'layaway'] },
   ];
   const BottomNav = () => (
     <>
@@ -3518,6 +3519,7 @@ function App() {
     custAccount, custLoyalty, loyaltyRewards, redeemReward,
     myOrders, favorites, cartCount,
     custFetch, API_URL, refreshAccount: loadCustLoyalty,
+    api, cart, savedBaskets, refreshWallet: () => loadCustLoyalty(),
     go: setScreen, goBack, showToast,
     openWallet: () => { loadCustLoyalty(); setShowWalletModal(true); },
     notifEnabled, enablePush, disablePush, sendTestPush, testPushBusy,
@@ -3569,7 +3571,7 @@ function App() {
       changePin: () => setForceLockSetup(true),
     }
   };
-  const ME_SCREENS = { profile: MeScreen, debt: DebtScreen, rewards: RewardsScreen, settings: SettingsScreen, 'edit-profile': EditProfileScreen, about: AboutScreen };
+  const ME_SCREENS = { profile: MeScreen, debt: DebtScreen, rewards: RewardsScreen, settings: SettingsScreen, 'edit-profile': EditProfileScreen, about: AboutScreen, 'repeat-orders': RepeatOrdersScreen, layaway: LayawayScreen };
   if (ME_SCREENS[screen]) {
     const Screen = ME_SCREENS[screen];
     return (

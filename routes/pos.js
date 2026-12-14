@@ -13,6 +13,7 @@ const { outstandingFor } = require('../lib/credit');
 const { round2, sumMoney, addMoney, subMoney } = require('../lib/money');
 const { withTxn, sessionOpts } = require('../lib/txn');
 const { claimTillPayment, releaseTillPayment } = require('../lib/mpesa');
+const { shiftCashMovements } = require('../lib/layaway');
 
 module.exports = function register(app) {
   app.post('/api/admin/sales', authenticate, requirePermission('sales'), async (req, res) => {
@@ -94,6 +95,8 @@ module.exports = function register(app) {
       if (!ObjectId.isValid(req.params.saleId)) return res.status(400).json({ error: 'Invalid sale' });
       const sale = await col.sales.findOne({ _id: new ObjectId(req.params.saleId) });
       if (!sale) return res.status(404).json({ error: 'Sale not found' });
+      // goods were already returned from this sale, can't void it now
+      if (sale.returnSeq) return res.status(400).json({ error: 'Goods were already returned from this sale — use Return for the rest instead of Void' });
       // Delete first and only undo stock/points if THIS request removed it, so a
       // double-click (or two managers) can't restore the stock twice.
       // Delete, archive and restock in one transaction on Atlas.
@@ -233,18 +236,23 @@ module.exports = function register(app) {
 
       const salesList = liveSales(await col.sales.find(filter).toArray());
       // Summed in whole cents (lib/money) so the drawer count never drifts.
+      // originalTotal so a later return doesn't change what was taken,
+      // refunds are taken off separately below
+      const taken = (sale) => sale.originalTotal || sale.totalPrice || sale.total || 0;
       const cashSalesTotal = sumMoney(salesList, sale =>
-        sale.paymentMethod === 'cash' ? (sale.totalPrice || sale.total || 0)
+        sale.paymentMethod === 'cash' ? taken(sale)
           : sale.paymentMethod === 'split' ? (parseFloat(sale.cashPart) || 0) : 0);
 
       const mpesaSalesTotal = sumMoney(salesList, sale =>
-        sale.paymentMethod === 'mpesa' ? (sale.totalPrice || sale.total || 0)
+        sale.paymentMethod === 'mpesa' ? taken(sale)
           : sale.paymentMethod === 'split' ? (parseFloat(sale.mpesaPart) || 0) : 0);
 
       // Airtel Money lands on the shop's phone, not in the drawer.
-      const airtelSalesTotal = sumMoney(salesList, sale => sale.paymentMethod === 'airtel' ? (sale.total || 0) : 0);
+      const airtelSalesTotal = sumMoney(salesList, sale => sale.paymentMethod === 'airtel' ? taken(sale) : 0);
 
-      const expectedCash = addMoney(active.startingCash, cashSalesTotal);
+      // cash refunds and lay-by cash in/out during this shift
+      const { cashRefunds, layawayCashIn, layawayCashOut } = await shiftCashMovements(active.cashierId, active.startTime, new Date());
+      const expectedCash = subMoney(addMoney(active.startingCash, cashSalesTotal, layawayCashIn), addMoney(cashRefunds, layawayCashOut));
       const difference = subMoney(parseFloat(closingCash) || 0, expectedCash);
 
       await col.shifts.updateOne(
@@ -258,6 +266,7 @@ module.exports = function register(app) {
             mpesaSales: mpesaSalesTotal,
             airtelSales: airtelSalesTotal,
             salesCount: salesList.length,
+            cashRefunds, layawayCashIn, layawayCashOut,
             difference,
             status: 'closed'
           }
@@ -287,7 +296,8 @@ module.exports = function register(app) {
           expectedCash,
           closingCash: parseFloat(closingCash),
           difference,
-          salesCount: salesList.length
+          salesCount: salesList.length,
+          cashRefunds, layawayCashIn, layawayCashOut
         }
       });
     } catch (err) {

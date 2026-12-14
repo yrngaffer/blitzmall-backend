@@ -6,6 +6,7 @@ const { authenticate, requirePermission, auditLog } = require('../lib/auth');
 const { generatePredictions } = require('../lib/reports');
 const { LOW_STOCK_THRESHOLD, scheduleAlertSweep } = require('../lib/notifications');
 const { productCache } = require('../lib/cache');
+const { recordCost } = require('../lib/costWatch');
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(String(id)) : null);
@@ -166,6 +167,11 @@ module.exports = function register(app) {
       });
       for (const l of lines) {
         if (!(l.receivedQty > 0)) continue;
+        // record the supplier price before buyingPrice is overwritten
+        if (l.unitCost > 0) {
+          const before = await col.products.findOne({ _id: oid(l.productId) });
+          if (before) await recordCost({ product: { ...before }, newCost: l.unitCost, qty: l.receivedQty, supplierId: po.supplierId, supplierName: po.supplierName, source: 'po', ref: `PO #${po.poNumber}`, by: who(req) });
+        }
         const set = l.unitCost > 0 ? { buyingPrice: l.unitCost } : {};
         await col.products.updateOne({ _id: oid(l.productId) }, { $inc: { stock: l.receivedQty }, ...(Object.keys(set).length ? { $set: set } : {}) });
       }

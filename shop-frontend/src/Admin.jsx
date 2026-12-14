@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
+import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
 import AdminSettings from './screens/AdminSettings';
 import { useReauth } from './components/SettingsKit';
@@ -466,6 +467,7 @@ function Admin({ onExit }) {
   const [cashPart, setCashPart] = useState('');
   const [mpesaPart, setMpesaPart] = useState('');
   const [recentSales, setRecentSales] = useState([]);
+  const [returnTarget, setReturnTarget] = useState(null);
   const [lastChange, setLastChange] = useState(null);
   const [custPhone, setCustPhone] = useState('');
   const [receipt, setReceipt] = useState(null);
@@ -1365,7 +1367,7 @@ const loadStockTransfers = async () => {
     else if (tab === 'branches' && (!user || user.role === 'owner')) loadBranches();
     else if (tab === 'wipe' && user?.role === 'owner') loadRecordCounts();
     else if (tab === 'inventory') { loadProducts({ lite: products.length > 0 }); loadCategories(); loadPricingRules(); loadStockTransfers(); loadSupplierList(); }
-    else if (tab === 'stocktake') loadProducts({ lite: products.length > 0 });
+    else if (tab === 'stocktake' || tab === 'layaway') loadProducts({ lite: products.length > 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, loggedIn]);
 
@@ -2444,6 +2446,7 @@ const loadStockTransfers = async () => {
   // Determine which tabs are visible based on role
   const role = user?.role || 'cashier';
   const isCashier = role === 'cashier';
+  const canReturn = role === 'owner' || !!user?.permissions?.includes('returns');
   const allTabs = [
     { id: 'sales', label: '🧾 Sell' },
     { id: 'inventory', label: `📦 Inventory (${products.length})` },
@@ -2459,6 +2462,7 @@ const loadStockTransfers = async () => {
     { id: 'branches', label: '🏪 Branches' },
     { id: 'notify', label: '📣 Notify' },
     { id: 'deliveries', label: '🛵 Deliveries' },
+    { id: 'layaway', label: '🪙 Lipa mdogo' },
     { id: 'suppliers', label: '🚚 Suppliers' },
     { id: 'bundles', label: '🧺 Combos' },
     { id: 'stocktake', label: '📋 Stock-take' },
@@ -2468,7 +2472,7 @@ const loadStockTransfers = async () => {
   ];
   // Navigation groups — shown as section headings in the PC sidebar.
   const TAB_GROUP = {
-    sales: 'Sell', orders: 'Sell', deliveries: 'Sell',
+    sales: 'Sell', orders: 'Sell', deliveries: 'Sell', layaway: 'Sell',
     inventory: 'Store', banners: 'Store', suppliers: 'Store', bundles: 'Store', stocktake: 'Store',
     records: 'Money', expenses: 'Money', credit: 'Money', tax: 'Money',
     customers: 'Customers', loyalty: 'Customers', reviews: 'Customers', notify: 'Customers',
@@ -2801,11 +2805,15 @@ ${shopFooter()}
               </>
             )}
             <div className="pos-recent">
-              <h3>Recent sales</h3>
+              <div className="blitz-admin-row-between"><h3>Recent sales</h3>{canReturn && <ReturnsButton api={extrasApi} onChanged={() => { loadSales(); loadProducts(); }} />}</div>
+              {returnTarget && <ReturnSaleModal api={extrasApi} sale={returnTarget} onClose={() => setReturnTarget(null)} onDone={() => { loadSales(); loadProducts(); }} />}
               {recentSales.length === 0 ? <p className="blitz-admin-empty sm">No sales yet.</p> : recentSales.map(s => (
                 <div className="pos-recent-row" key={s._id}>
                   <div><b>{money(s.total)}</b><span className="blitz-admin-muted"> · {s.paymentMethod} · {s.staff||""} · {new Date(s.createdAt).toLocaleTimeString('en-KE',{hour:"2-digit",minute:"2-digit"})}</span></div>
-                  {!isCashier && <button className="pos-void" onClick={() => voidSale(s._id)}>void</button>}
+                  <span>
+                    {canReturn && !s.fullyReturned && !s.refunded && s.paymentMethod !== 'credit' && <button className="pos-void" style={{marginRight:6}} onClick={() => setReturnTarget(s)}>return</button>}
+                    {!isCashier && !s.returnSeq && <button className="pos-void" onClick={() => voidSale(s._id)}>void</button>}
+                  </span>
                 </div>
               ))}
             </div>
@@ -2855,6 +2863,9 @@ ${shopFooter()}
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Cash Sales:</span><b>KES {shiftSummary.cashSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>M-Pesa Sales:</span><b>KES {shiftSummary.mpesaSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               {shiftSummary.airtelSales > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Airtel Money Sales:</span><b>KES {shiftSummary.airtelSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>}
+              {shiftSummary.cashRefunds > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Cash Refunds Paid Out:</span><b>− KES {shiftSummary.cashRefunds.toLocaleString('en-KE')}</b></div>}
+              {shiftSummary.layawayCashIn > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Lipa Mdogo Cash In:</span><b>KES {shiftSummary.layawayCashIn.toLocaleString('en-KE')}</b></div>}
+              {shiftSummary.layawayCashOut > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Lipa Mdogo Refunds:</span><b>− KES {shiftSummary.layawayCashOut.toLocaleString('en-KE')}</b></div>}
               <div style={{display:'flex',justifyContent:'space-between',borderTop:'1px solid var(--line)',paddingTop:6}}><span>Expected Drawer Cash:</span><b>KES {shiftSummary.expectedCash.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Actual Drawer Cash:</span><b>KES {shiftSummary.closingCash.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between',color:shiftSummary.difference >= 0 ? 'var(--green)' : 'var(--red)',fontWeight:'bold'}}>
@@ -3083,6 +3094,7 @@ ${shopFooter()}
 
       {safeTab === "orders" && (
         <div className="blitz-admin-body"><h2>Orders</h2>
+          <RepeatOrdersUpcoming api={extrasApi} />
           {orders.length === 0 ? <p className="blitz-admin-empty">No orders yet</p> : (
             <div className="blitz-admin-list">{orders.slice(0, 50).map(o => {
               // Calculate delivery progress for tracking animation
@@ -3931,6 +3943,8 @@ ${shopFooter()}
       {safeTab === "deliveries" && <DeliveriesTab api={extrasApi} user={user} />}
       {safeTab === "suppliers" && <SuppliersTab api={extrasApi} onStockChanged={loadProducts} />}
       {safeTab === "bundles" && <BundlesTab api={extrasApi} />}
+      {safeTab === "suppliers" && <div className="blitz-admin-body" style={{paddingTop:0}}><CostWatchCard api={extrasApi} user={user} onPriceChanged={loadProducts} /></div>}
+      {safeTab === "layaway" && <LayawayTab api={extrasApi} products={products} user={user} onStockChanged={loadProducts} />}
       {safeTab === "stocktake" && <StockTakeTab api={extrasApi} products={products} onApplied={loadProducts} />}
       {safeTab === "tax" && <TaxTab api={extrasApi} user={user} />}
 
@@ -4048,6 +4062,7 @@ ${shopFooter()}
       {safeTab === "staff" && (
         <div className="blitz-admin-body">
           <h2>Staff & Cashiers</h2>
+          {(user?.role === 'owner' || user?.permissions?.includes('records')) && <StaffPerformanceCard api={extrasApi} />}
 
           {/* Non-login cashier names for POS selector */}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginBottom:16}}>
@@ -4076,7 +4091,7 @@ ${shopFooter()}
                       setNewUserRole(r);
                       if (r === 'cashier') setNewUserPermissions(['sales']);
                       else if (r === 'staff') setNewUserPermissions(['inventory', 'orders', 'expenses', 'reviews', 'loyalty']);
-                      else if (r === 'manager') setNewUserPermissions(['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake']);
+                      else if (r === 'manager') setNewUserPermissions(['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'returns', 'layaway']);
                       else if (r === 'rider') setNewUserPermissions(['deliveries']);
                     }} 
                     style={{background:'var(--bg-2)',color:'var(--text)',border:'1px solid var(--line)',borderRadius:10,padding:'10px',fontFamily:'inherit'}}
@@ -4095,7 +4110,7 @@ ${shopFooter()}
                 <div style={{marginTop: 8, marginBottom: 8}}>
                   <p className="blitz-admin-muted" style={{fontSize:'.8rem', marginBottom: 6}}><b>Tab Access Permissions:</b></p>
                   <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 8, background: 'var(--bg-2)', padding: 10, borderRadius: 8, border: '1px solid var(--line)'}}>
-                    {allTabs.map(t => (
+                    {[...allTabs, { id: 'returns', label: '↩️ Returns & refunds' }].map(t => (
                       <label key={t.id} style={{display: 'flex', alignItems: 'center', gap: 6, fontSize: '.78rem', cursor: 'pointer', color: 'var(--text)', userSelect: 'none'}}>
                         <input 
                           type="checkbox" 

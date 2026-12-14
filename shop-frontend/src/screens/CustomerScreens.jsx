@@ -61,6 +61,8 @@ export function MeScreen({ ctx }) {
 
         <SettingsGroup title={t('My shopping')}>
           <SettingsRow icon="📦" tone="orange" label={t('My orders')} sub={t('Track deliveries and past orders')} onClick={() => go('orders')} />
+          <SettingsRow icon="🔁" tone="blue" label={t('Repeat orders')} sub={t('Milk & bread every morning — ordered for you')} onClick={() => go('repeat-orders')} />
+          <SettingsRow icon="🧺" tone="green" label={t('Lipa mdogo mdogo')} sub={t('Pay bit by bit for goods set aside')} onClick={() => go('layaway')} />
           <SettingsRow icon="🎁" tone="gold" label={t('Rewards & vouchers')} sub={`${points.toLocaleString('en-KE')} points · ${unusedVouchers} voucher${unusedVouchers === 1 ? '' : 's'}`} onClick={() => go('rewards')} />
           <SettingsRow icon="👥" tone="green" label={t('Invite friends')} sub={t('You both earn bonus points')} onClick={() => go('referral')} />
           <SettingsRow icon="🏷️" tone="purple" label={t('Offers & promos')} onClick={() => go('offers')} />

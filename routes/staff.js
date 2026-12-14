@@ -27,11 +27,12 @@ module.exports = function register(app) {
 
   // ===== USERS & JWT AUTH =====
 
-  const VALID_PERMISSIONS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'tax'];
+  // returns and layaway are separate permissions, the owner ticks them per cashier
+  const VALID_PERMISSIONS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'tax', 'returns', 'layaway'];
   const DEFAULT_PERMISSIONS = {
     cashier: ['sales'],
     staff: ['inventory', 'orders', 'expenses', 'reviews', 'loyalty'],
-    manager: ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake'],
+    manager: ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'returns', 'layaway'],
     // Riders only see their delivery run sheet.
     rider: ['deliveries']
   };

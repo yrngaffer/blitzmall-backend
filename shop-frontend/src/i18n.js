@@ -251,7 +251,36 @@ const SW = {
   'Settings → Battery → App launch → BlitzMall → turn off "Manage automatically".': 'Mipangilio (Settings) → Battery → App launch → BlitzMall → zima "Manage automatically".',
   'Then turn on Auto-launch, Secondary launch and Run in background.': 'Kisha washa Auto-launch, Secondary launch na Run in background.',
   'Settings → Apps → BlitzMall → Battery → choose "Unrestricted" (or "No restrictions").': 'Mipangilio (Settings) → Apps → BlitzMall → Battery → chagua "Unrestricted" (au "No restrictions").',
-  'Settings → Apps → BlitzMall → Notifications → make sure they are allowed.': 'Mipangilio (Settings) → Apps → BlitzMall → Notifications → hakikisha zimeruhusiwa.'
+  'Settings → Apps → BlitzMall → Notifications → make sure they are allowed.': 'Mipangilio (Settings) → Apps → BlitzMall → Notifications → hakikisha zimeruhusiwa.',
+  // repeat orders
+  'Repeat orders': 'Oda za kurudia', 'Milk & bread every morning — ordered for you': 'Maziwa na mkate kila asubuhi — tunakuagizia',
+  'Your regular shopping, delivered on schedule': 'Ununuzi wako wa kawaida, unaletwa kwa ratiba',
+  'No repeat orders yet': 'Bado huna oda za kurudia', 'Set one up from your cart or a saved basket': 'Weka moja kutoka kikapuni au kikapu ulichohifadhi',
+  'e.g. milk and bread every weekday morning, or the big shop every Saturday. We remind you the evening before so you can skip.': 'mf. maziwa na mkate kila asubuhi ya siku za kazi, au ununuzi mkubwa kila Jumamosi. Tunakukumbusha jioni kabla ili uweze kuruka.',
+  'New repeat order': 'Oda mpya ya kurudia', 'Save repeat order': 'Hifadhi oda ya kurudia', 'My repeat order': 'Oda yangu ya kurudia',
+  'What to order': 'Cha kuagiza', 'When': 'Lini', 'Delivery & payment': 'Uletaji na malipo', 'Days': 'Siku',
+  'Prices are checked each time — you always pay the shelf price on the day.': 'Bei hukaguliwa kila mara — unalipa bei ya siku hiyo.',
+  'Fill your cart first, or load a saved basket below': 'Jaza kikapu kwanza, au pakia kikapu ulichohifadhi hapa chini',
+  'Use my cart': 'Tumia kikapu changu', 'Use saved basket': 'Tumia kikapu kilichohifadhiwa', 'Name, e.g. Breakfast': 'Jina, mf. Kiamsha kinywa',
+  'Deliver around': 'Leta karibu saa', 'Where to deliver (leave empty to use your last address)': 'Mahali pa kuleta (acha wazi kutumia anwani yako ya mwisho)',
+  'Pay from my wallet first': 'Lipa kutoka pochi yangu kwanza', 'Anything the wallet does not cover is paid on delivery': 'Kiasi kisicholipwa na pochi kitalipwa wakati wa kuleta',
+  'Add some products first — fill your cart or pick a saved basket': 'Ongeza bidhaa kwanza — jaza kikapu au chagua kikapu kilichohifadhiwa',
+  'Pick at least one day': 'Chagua angalau siku moja', 'Could not save': 'Imeshindwa kuhifadhi', 'Saved': 'Imehifadhiwa', 'next order': 'oda inayofuata',
+  'Next': 'Inayofuata', 'Paused': 'Imesimamishwa', 'wallet first': 'pochi kwanza', 'Skip next': 'Ruka inayofuata', 'Skipped': 'Imerukwa',
+  'Could not skip': 'Imeshindwa kuruka', 'Edit': 'Hariri', 'Delete': 'Futa', 'Cancel': 'Ghairi', 'Remove': 'Ondoa', 'Loading…': 'Inapakia…',
+  'Delete this repeat order?': 'Futa oda hii ya kurudia?', 'Last order': 'Oda ya mwisho', 'Last one skipped': 'Ya mwisho imerukwa',
+  'Sun': 'Jpi', 'Mon': 'Jtt', 'Tue': 'Jnn', 'Wed': 'Jtn', 'Thu': 'Alh', 'Fri': 'Ijm', 'Sat': 'Jms',
+  'Something went wrong': 'Kuna hitilafu',
+  // lipa mdogo mdogo
+  'Lipa mdogo mdogo': 'Lipa mdogo mdogo', 'Pay bit by bit for goods set aside': 'Lipa kidogo kidogo kwa bidhaa zilizowekwa',
+  'Goods set aside while you pay bit by bit': 'Bidhaa zimewekwa ukilipa kidogo kidogo', 'No lipa mdogo mdogo yet': 'Bado huna lipa mdogo mdogo',
+  'Ask at the counter to start one: pay a deposit, we keep the goods for you, and you pay the rest when you can — cash, M-Pesa or from this app.': 'Uliza kaunta kuanza: lipa amana, tunakuwekea bidhaa, na ulipe kiasi kilichobaki ukiweza — pesa taslimu, M-Pesa au kupitia programu hii.',
+  'Paying': 'Unalipa', 'Ready to collect': 'Tayari kuchukua', 'Collected': 'Imechukuliwa', 'Cancelled': 'Imeghairiwa',
+  'of': 'kati ya', 'paid': 'imelipwa', 'Paid': 'Umelipa', 'due': 'mwisho', 'was due': 'mwisho ulikuwa',
+  'Pay from wallet': 'Lipa kutoka pochi', 'Paying…': 'Inalipa…', 'Max': 'Yote', 'Amount': 'Kiasi', 'up to': 'hadi',
+  'Enter an amount': 'Weka kiasi', 'Payment failed': 'Malipo yameshindwa',
+  'Fully paid! Collect your goods at the shop.': 'Umelipa yote! Chukua bidhaa zako dukani.',
+  'Top up your wallet with M-Pesa': 'Ongeza pesa kwenye pochi kwa M-Pesa'
 };
 
 export function t(text) {

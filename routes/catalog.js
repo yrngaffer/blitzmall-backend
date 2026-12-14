@@ -11,6 +11,7 @@ const { announceFlashSale, announceHappyHour } = require('../lib/deals');
 const { sanitizeUnitFields } = require('../lib/units');
 const { TAX_CATEGORIES } = require('../lib/etims');
 const { sendJsonCached } = require('../lib/util');
+const { recordCost } = require('../lib/costWatch');
 // Stock transfers name the main shop (products with no branchId) as "main".
 const TRANSFER_MAIN = 'main';
 const crypto = require('crypto');
@@ -146,6 +147,7 @@ module.exports = function register(app) {
         .filter(k => u[k] !== undefined && u[k] !== before[k])
         .map(k => `${k} ${before[k] === undefined ? '—' : before[k]} → ${u[k]}`);
       if (changes.length) auditLog(req, 'product_updated', `${before.name}: ${changes.join(', ')}`);
+      if (u.buyingPrice !== undefined && u.buyingPrice !== before.buyingPrice) recordCost({ product: before, newCost: u.buyingPrice, source: 'edit', by: req.user.name || req.user.username });
       productCache.del('all_products');
       scheduleAlertSweep(); // stock/expiry may have changed — re-check alerts immediately
       res.json({ success: true, message: 'Product updated!' });
