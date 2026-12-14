@@ -71,7 +71,7 @@ module.exports = function register(app) {
         phone: payPhone, amount, orderId: orderId ? String(orderId) : null, saleDraft: cleanDraft,
         purpose: cleanDraft ? 'till' : 'order',
         requestedBy: staff ? `staff:${staff.username}` : `customer:${customerPhone}`
-      }, { reference: cleanDraft ? 'BlitzPOS' : 'BlitzMall' });
+      }, { reference: 'Brilliant Shop' });
       if (!result.ok) return res.status(result.status).json({ success: false, error: result.error });
       return res.json({ success: true, simulated: !!result.simulated, checkoutRequestId: result.checkoutRequestId, amount: result.amount, message: result.message });
     } catch (err) { console.error('STK Push error:', err); res.status(500).json({ success: false, error: 'Failed to initiate M-Pesa payment' }); }

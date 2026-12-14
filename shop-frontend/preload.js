@@ -59,3 +59,15 @@ contextBridge.exposeInMainWorld('blitzDesktop', {
     return () => { notifClickListeners.delete(callback); };
   }
 });
+
+// Pop-ups that give the keyboard back when they close (see electron.js,
+// "Pop-ups"). sendSync blocks the page just like the built-in versions do.
+const popupArg = (v) => (v === undefined || v === null ? '' : String(v));
+contextBridge.exposeInMainWorld('blitzDialogs', {
+  alert: (message) => { ipcRenderer.sendSync('dialog:alert', popupArg(message)); },
+  confirm: (message) => ipcRenderer.sendSync('dialog:confirm', popupArg(message)) === true,
+  prompt: (message, defaultValue) => {
+    const v = ipcRenderer.sendSync('dialog:prompt', popupArg(message), popupArg(defaultValue));
+    return v === null || v === undefined ? null : String(v);
+  }
+});

@@ -92,6 +92,104 @@ let trayHintShown = false;
 // Assigned once the updater is set up (inside app.whenReady).
 let installUpdateNow = () => false;
 
+// ===== Pop-ups: alert(), confirm(), prompt() =====
+// Chromium's own alert()/confirm() inside Electron on Windows hand the window
+// back WITHOUT keyboard focus: the text cursor freezes and typing does nothing
+// until the window is clicked away and back. prompt() isn't supported at all
+// (debt payments, stock deliveries and the test-till box use it). The page's
+// versions are swapped (preload.js → src/index.js) for these: they block the
+// page exactly like the originals (ipcRenderer.sendSync), and give the keyboard
+// back to the page when they close.
+const dialogOwner = (evt) => {
+  const w = BrowserWindow.fromWebContents(evt.sender);
+  return w && !w.isDestroyed() ? w : (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
+};
+const giveKeyboardBack = (win) => {
+  if (!win || win.isDestroyed()) return;
+  setImmediate(() => {
+    try { if (!win.isDestroyed()) { win.focus(); win.webContents.focus(); } } catch (e) { /* closing */ }
+  });
+};
+const popupText = (v) => (v === undefined || v === null ? '' : String(v)).slice(0, 4000);
+
+// showMessageBoxSync (not the async version): a true modal box. Windows
+// disables the window behind it and, when it closes, hands the keyboard back
+// to that same window. The async box runs on its own thread, and on close
+// Windows gave the keyboard to whatever app was in front before.
+const messageBox = (win, opts) => {
+  try { return win ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts); } catch (e) { return -1; }
+};
+
+ipcMain.on('dialog:alert', (evt, message) => {
+  const win = dialogOwner(evt);
+  messageBox(win, { type: 'none', title: 'Blitz Mall', message: popupText(message), buttons: ['OK'], defaultId: 0, noLink: true });
+  evt.returnValue = true;
+  giveKeyboardBack(win);
+});
+
+ipcMain.on('dialog:confirm', (evt, message) => {
+  const win = dialogOwner(evt);
+  const r = messageBox(win, { type: 'question', title: 'Blitz Mall', message: popupText(message), buttons: ['OK', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true });
+  evt.returnValue = r === 0;
+  giveKeyboardBack(win);
+});
+
+// Windows has no native "type an answer" box, so prompt() opens a small modal
+// window. It reports back through its title (no preload or Node access needed).
+const PROMPT_TITLE = 'blitz-prompt-result:';
+ipcMain.on('dialog:prompt', (evt, message, defaultValue) => {
+  const parent = dialogOwner(evt);
+  let child = null;
+  let done = false;
+  const finish = (value) => {
+    if (done) return;
+    done = true;
+    evt.returnValue = value;
+    // Re-enable and focus the window behind first, while BlitzMall still has
+    // the foreground, so Windows doesn't pass the keyboard to another app.
+    try { if (parent && !parent.isDestroyed()) { parent.setEnabled(true); parent.focus(); } } catch (e) { /* closing */ }
+    try { if (child && !child.isDestroyed()) child.destroy(); } catch (e) { /* gone */ }
+    giveKeyboardBack(parent);
+  };
+  try {
+    child = new BrowserWindow({
+      parent: parent || undefined, modal: !!parent, show: false,
+      width: 460, height: 240, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      title: 'Blitz Mall', icon: iconPath, backgroundColor: '#16161a', autoHideMenuBar: true,
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
+    });
+    child.setMenuBarVisibility(false);
+    const data = JSON.stringify({ m: popupText(message), d: popupText(defaultValue).slice(0, 500), t: PROMPT_TITLE }).replace(/</g, '\\u003c');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Blitz Mall</title><style>
+      *{box-sizing:border-box}body{margin:0;padding:18px 20px;font:14px/1.4 "Segoe UI",system-ui,sans-serif;background:#16161a;color:#f2f2f2}
+      #m{white-space:pre-wrap;max-height:92px;overflow:auto;margin-bottom:12px}
+      input{width:100%;padding:9px 11px;border-radius:8px;border:1px solid #444;background:#0d0d10;color:#fff;font-size:15px;outline:none}
+      input:focus{border-color:#ff8a1f}.b{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+      button{padding:8px 18px;border-radius:8px;border:1px solid #444;background:#24242a;color:#eee;font-size:14px;cursor:pointer}
+      #ok{background:linear-gradient(90deg,#ffb020,#ff4d2e);border:none;color:#111;font-weight:600}
+      </style></head><body><div id="m"></div><input id="v" autofocus><div class="b"><button id="no">Cancel</button><button id="ok">OK</button></div>
+      <script>const D=${data};const v=document.getElementById('v');document.getElementById('m').textContent=D.m;v.value=D.d;v.focus();v.select();
+      const send=(ok)=>{document.title=D.t+JSON.stringify({ok:ok,v:v.value});};
+      document.getElementById('ok').onclick=()=>send(true);document.getElementById('no').onclick=()=>send(false);
+      document.addEventListener('keydown',(e)=>{if(e.key==='Enter'){e.preventDefault();send(true);}else if(e.key==='Escape'){e.preventDefault();send(false);}});</script></body></html>`;
+    child.webContents.on('page-title-updated', (e, title) => {
+      if (!String(title).startsWith(PROMPT_TITLE)) return;
+      e.preventDefault();
+      let r = null;
+      try { r = JSON.parse(String(title).slice(PROMPT_TITLE.length)); } catch (err) { r = null; }
+      finish(r && r.ok ? String(r.v) : null);
+    });
+    // No links or navigation out of the box.
+    child.webContents.on('will-navigate', (e) => e.preventDefault());
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.on('closed', () => finish(null));
+    child.once('ready-to-show', () => { child.show(); child.webContents.focus(); });
+    child.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => finish(null));
+  } catch (e) {
+    finish(null);
+  }
+});
+
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); return; }
   if (mainWindow.isMinimized()) mainWindow.restore();
