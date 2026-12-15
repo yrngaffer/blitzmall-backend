@@ -3,6 +3,7 @@
 // nightly closing report and product-review moderation.
 // `api` is { API_URL, authGet, authPost, authPut, authDelete } from Admin.jsx.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { enterTo } from './enterKey';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { waLink } from './whatsapp';
 import { ReceiveModal, EditPoModal, SupplierBillsCard, AutoRestockSetting } from './AdminBuying';
@@ -471,7 +472,7 @@ function SlotSettings({ api, user }) {
     if (d.success) { setS(d.settings); setSaved('✅ Saved'); setTimeout(() => setSaved(''), 2500); } else alert(d.error || 'Failed');
   };
   return (
-    <div className="ax-section">
+    <div className="ax-section" onKeyDown={canEdit ? enterTo(save) : undefined}>
       <h3>🕒 Delivery time slots</h3>
       <label className="ax-check"><input type="checkbox" checked={!!s.slotsEnabled} disabled={!canEdit} onChange={e => setS(x => ({ ...x, slotsEnabled: e.target.checked }))} /> Customers pick a delivery time at checkout</label>
       <div className="ax-row">
@@ -745,7 +746,7 @@ export function TaxTab({ api, user }) {
     <div className="blitz-admin-body">
       <h2>🧾 Tax invoices (KRA eTIMS)</h2>
       {settings && (
-        <div className="ax-section">
+        <div className="ax-section" onKeyDown={isOwner ? enterTo(save) : undefined}>
           <label className="ax-check"><input type="checkbox" checked={!!settings.settings.enabled} disabled={!isOwner} onChange={e => set('enabled', e.target.checked)} /> Issue a tax invoice for every sale and delivered order</label>
           <div className="ax-row">
             <label>KRA PIN<input value={settings.settings.kraPin} disabled={!isOwner} placeholder="P051234567X" onChange={e => set('kraPin', e.target.value.toUpperCase())} /></label>
@@ -827,7 +828,7 @@ export function DailyReportCard({ api, user }) {
       )}
       {canSend && <button className="blitz-admin-btn small" onClick={send}>📲 Send this report now</button>}
       {cfg && !cfg.error && (
-        <div className="ax-row">
+        <div className="ax-row" onKeyDown={isOwner ? enterTo(saveCfg) : undefined}>
           <label className="ax-check"><input type="checkbox" checked={!!cfg.enabled} disabled={!isOwner} onChange={e => setCfg(c => ({ ...c, enabled: e.target.checked }))} /> Send automatically every night</label>
           <label>at<input type="time" value={cfg.sendAt} disabled={!isOwner} onChange={e => setCfg(c => ({ ...c, sendAt: e.target.value }))} /></label>
           <label>SMS copy to<input value={cfg.smsTo} disabled={!isOwner} placeholder="07…" onChange={e => setCfg(c => ({ ...c, smsTo: e.target.value }))} /></label>

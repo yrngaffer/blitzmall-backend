@@ -1,6 +1,6 @@
 // HQ: returns, lipa mdogo mdogo, cost watch, staff performance, repeat orders.
 // api = { API_URL, authGet, authPost, authPut, authDelete }, same as AdminExtras
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-KE');
 const when = (d) => (d ? new Date(d).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -10,7 +10,27 @@ const receiptNo = (id) => String(id || '').slice(-6).toUpperCase();
 const linkBtn = { background: 'none', border: 'none', color: 'var(--orange)', textDecoration: 'underline', cursor: 'pointer', padding: 0 };
 const decimal = (setter) => (e) => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) setter(v); };
 
+// Esc closes the top pop-up only
+const openModals = [];
+function closeTopModal(e) {
+  if (e.key !== 'Escape' || !openModals.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openModals[openModals.length - 1].current();
+}
+
 export function Modal({ title, onClose, children, wide }) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    openModals.push(closeRef);
+    if (openModals.length === 1) window.addEventListener('keydown', closeTopModal, true);
+    return () => {
+      const i = openModals.indexOf(closeRef);
+      if (i >= 0) openModals.splice(i, 1);
+      if (!openModals.length) window.removeEventListener('keydown', closeTopModal, true);
+    };
+  }, []);
   return (
     <div className="blitz-admin-modal-overlay" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000, padding: 16 }}>
       <div
@@ -79,7 +99,9 @@ export function ReturnSaleModal({ api, sale, onClose, onDone }) {
     return { ...it, index, sold, left, each: sold ? lineTotal / sold : 0 };
   });
   const refund = Math.round(lines.reduce((s, l) => s + (parseFloat(qty[l.index]) || 0) * l.each, 0) * 100) / 100;
-  const submit = async () => {
+  const submit = async (e) => {
+    if (e) e.preventDefault();
+    if (busy || !(refund > 0)) return;
     const items = lines.filter(l => parseFloat(qty[l.index]) > 0).map(l => ({ index: l.index, qty: parseFloat(qty[l.index]) }));
     if (!items.length) { setMsg('Enter how many of each item came back.'); return; }
     setBusy(true); setMsg('');
@@ -92,6 +114,7 @@ export function ReturnSaleModal({ api, sale, onClose, onDone }) {
   };
   return (
     <Modal title={`↩️ Return — receipt ${receiptNo(sale._id)}`} onClose={onClose}>
+      <form onSubmit={submit}>
       <p className="blitz-admin-muted" style={{ marginTop: 0 }}>{when(sale.createdAt)} · {money(sale.originalTotal ?? sale.total)} · {sale.paymentMethod} · {sale.staff || ''}</p>
       {lines.map(l => (
         <div key={l.index} className="ax-card blitz-admin-row-between" style={{ opacity: l.left > 0 ? 1 : 0.5 }}>
@@ -99,6 +122,7 @@ export function ReturnSaleModal({ api, sale, onClose, onDone }) {
           {l.left > 0
             ? <input
                 aria-label={`How many ${l.name} came back`}
+                autoFocus={l.index === lines.find(x => x.left > 0)?.index}
                 type="text" inputMode="decimal" placeholder={`0–${l.left}`}
                 value={qty[l.index] || ''}
                 onChange={decimal(v => setQty(q => ({ ...q, [l.index]: v })))}
@@ -120,8 +144,9 @@ export function ReturnSaleModal({ api, sale, onClose, onDone }) {
         <input placeholder="Why did it come back? (e.g. expired, wrong size)" value={reason} onChange={e => setReason(e.target.value)} />
         <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" checked={restock} onChange={e => setRestock(e.target.checked)} /> Put the goods back on the shelf (untick if damaged)</label>
         {msg && <div className="stk-fail">{msg}</div>}
-        <button type="button" className="blitz-admin-btn" disabled={busy || !(refund > 0)} onClick={submit}>{busy ? 'Saving…' : `Refund ${money(refund)}`}</button>
+        <button type="submit" className="blitz-admin-btn" disabled={busy || !(refund > 0)}>{busy ? 'Saving…' : `Refund ${money(refund)}`}</button>
       </div>
+      </form>
     </Modal>
   );
 }
@@ -282,7 +307,8 @@ export function LayawayTab({ api, products = [], user, onStockChanged }) {
             <input required placeholder="Customer name *" value={form.customerName} onChange={e => setForm(f => ({ ...f, customerName: e.target.value }))} />
             <input required placeholder="Phone *" inputMode="tel" value={form.phone} onChange={e => setForm(f => ({ ...f, phone: e.target.value }))} />
           </div>
-          <input placeholder="Search a product to add…" value={find} onChange={e => setFind(e.target.value)} style={{ width: '100%', marginTop: 8 }} />
+          <input placeholder="Search a product to add…" value={find} onChange={e => setFind(e.target.value)} style={{ width: '100%', marginTop: 8 }}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (matches[0]) addLine(matches[0]); } }} />
           {matches.map(p => (
             <button type="button" key={p._id} className="ax-card" onClick={() => addLine(p)}
               style={{ display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}>

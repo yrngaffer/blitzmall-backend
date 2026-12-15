@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
+import { enterTo } from './enterKey';
 import ErrorBoundary from './ErrorBoundary';
 import { t, getLanguage, setLanguage } from './i18n';
 import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel, applyBundles } from './pricing';
@@ -3264,7 +3265,7 @@ function App() {
               <div style={{background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 12, padding: '12px 14px'}}>
                 <h4 style={{margin: '0 0 8px 0', fontSize: '.85rem'}}>{t('Save Cart Template')}</h4>
                 <div style={{display: 'flex', gap: 8}}>
-                  <input className="field" placeholder="Template name e.g. Weekly Groceries" value={basketNameInput} onChange={e => setBasketNameInput(e.target.value)} style={{flex: 1, padding: 8, borderRadius: 8, fontSize: '.82rem'}} />
+                  <input className="field" placeholder="Template name e.g. Weekly Groceries" value={basketNameInput} onChange={e => setBasketNameInput(e.target.value)} onKeyDown={enterTo(saveCurrentBasket)} style={{flex: 1, padding: 8, borderRadius: 8, fontSize: '.82rem'}} />
                   <button className="btn-neon" onClick={saveCurrentBasket} style={{padding: '8px 12px', fontSize: '.82rem'}}>{t('Save')}</button>
                   <button className="btn-ghost" onClick={() => { setShowBasketSaveForm(false); setBasketNameInput(''); }} style={{padding: '8px 10px', fontSize: '.82rem'}}>✕</button>
                 </div>
@@ -3355,7 +3356,7 @@ function App() {
           <h3 className="section-h">{t('Promo code')}</h3>
           <div className="info-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <input className="field" placeholder={t('Enter coupon code (e.g. BLITZ10)')} value={couponInput} onChange={e => setCouponInput(e.target.value)} style={{ flex: 1, padding: '8px', borderRadius: '8px' }} />
+              <input className="field" placeholder={t('Enter coupon code (e.g. BLITZ10)')} value={couponInput} onChange={e => setCouponInput(e.target.value)} onKeyDown={enterTo(validateCoupon)} style={{ flex: 1, padding: '8px', borderRadius: '8px' }} />
               <button type="button" className="btn-neon" onClick={validateCoupon} style={{ padding: '8px 16px', fontSize: '0.85rem' }}>{t('Apply')}</button>
             </div>
             {appliedCoupon && (
@@ -3471,7 +3472,7 @@ function App() {
                     {t('No prompt? Pay by hand:')} M-PESA → Lipa na M-PESA → Buy Goods → <b>{shopInfo.tillNumber}</b>, KES <b>{finalTotal}</b>. {t('Then enter the code from your M-Pesa SMS:')}
                   </p>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <input value={tillCode} onChange={e => setTillCode(e.target.value.toUpperCase())} placeholder="e.g. TKL8XY12AB" maxLength={12} autoCapitalize="characters" style={{ flex: 1, minWidth: 0 }} />
+                    <input value={tillCode} onChange={e => setTillCode(e.target.value.toUpperCase())} onKeyDown={enterTo(() => { if (!tillCodeBusy && tillCode.trim().length >= 8) claimTillCode(); })} placeholder="e.g. TKL8XY12AB" maxLength={12} autoCapitalize="characters" style={{ flex: 1, minWidth: 0 }} />
                     <button className="btn-neon" onClick={claimTillCode} disabled={tillCodeBusy || tillCode.trim().length < 8}>{tillCodeBusy ? '…' : t('Confirm')}</button>
                   </div>
                   {tillCodeMsg && <p style={{ color: 'var(--orange, #ff7a1a)', fontSize: '0.8rem', margin: '8px 0 0' }}>{tillCodeMsg}</p>}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { enterTo } from './enterKey';
 import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
 import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
@@ -487,6 +488,8 @@ function Admin({ onExit }) {
   const [cameraScan, setCameraScan] = useState(false);
   const cameraScanRef = useRef(false);
   const scanRef = useRef(null);
+  const tenderRef = useRef(null); // first box of the chosen payment method
+  const completeRef = useRef(null);
   const cameraRef = useRef(null);
   const barcodeLoopRef = useRef(null);
   const [staffList, setStaffList] = useState([]);
@@ -1903,12 +1906,19 @@ const loadStockTransfers = async () => {
   const pid = (p) => p._id || p.id;
   const stockOf = (id) => { const p = products.find(x => pid(x) === id); return p ? (p.stock ?? null) : null; };
   const addToSale = (p) => { const id = pid(p); setSaleCart(c => { const ex = c.find(i => i.productId === id); if (ex) return c.map(i => i.productId === id ? { ...i, qty: snapQty(i, i.qty + qtyStepOf(i)) } : i); return [...c, { productId: id, name: p.name, price: p.price||0, buyingPrice: p.buyingPrice||0, qty: qtyStepOf(p), unit: p.unit, soldLoose: p.soldLoose, qtyStep: p.qtyStep, bulkDeals: p.bulkDeals }]; }); setScan(''); setLastChange(null); if (scanRef.current) scanRef.current.focus(); };
-  const handleScanSubmit = (e) => { e.preventDefault(); const t = scan.trim(); if (!t) return; const byCode = products.find(p => p.barcode && p.barcode === t); if (byCode) { addToSale(byCode); return; } const picked = scanSel >= 0 ? scanMatches[scanSel] : null; if (picked && (picked.stock ?? 1) > 0) { addToSale(picked); return; } const byName = products.filter(p => p.name.toLowerCase().includes(t.toLowerCase())); if (byName.length === 1) addToSale(byName[0]); };
+  const handleScanSubmit = (e) => { e.preventDefault(); const t = scan.trim(); if (!t) { if (saleCart.length) focusTender(); return; } const byCode = products.find(p => p.barcode && p.barcode === t); if (byCode) { addToSale(byCode); return; } const picked = scanSel >= 0 ? scanMatches[scanSel] : null; if (picked && (picked.stock ?? 1) > 0) { addToSale(picked); return; } const byName = products.filter(p => p.name.toLowerCase().includes(t.toLowerCase())); if (byName.length === 1) addToSale(byName[0]); };
   const scanMatches = React.useMemo(() => {
     const term = scan.trim().toLowerCase();
     return term ? products.filter(p => p.name.toLowerCase().includes(term) || (p.barcode||'').includes(scan)).slice(0,6) : [];
   }, [products, scan]);
   const setSaleQty = (id, q) => { if (q <= 0) setSaleCart(c => c.filter(i => i.productId !== id)); else setSaleCart(c => c.map(i => i.productId === id ? { ...i, qty: q } : i)); };
+  // Enter on an empty scan box moves on to paying
+  const focusTender = () => {
+    setTimeout(() => {
+      const el = tenderRef.current || completeRef.current;
+      if (el) { el.focus(); if (el.select) el.select(); }
+    }, 0);
+  };
   const saleTotal = Math.round(saleCart.reduce((s, i) => s + lineTotalFor(i, i.qty), 0) * 100) / 100;
   const saleProfit = saleCart.reduce((s, i) => s + lineTotalFor(i, i.qty) - i.buyingPrice * i.qty, 0);
   const change = payMethod === 'cash' && parseFloat(amountGiven) > saleTotal ? (parseFloat(amountGiven) - saleTotal) : 0;
@@ -1916,7 +1926,7 @@ const loadStockTransfers = async () => {
 
   const completeSale = async () => {
     if (!saleCart.length) return;
-    if (payMethod === 'cash' && parseFloat(amountGiven||0) < saleTotal) { if (!window.confirm('Amount given is less than total. Record anyway?')) return; }
+    if (payMethod === 'cash' && amountGiven !== '' && parseFloat(amountGiven) < saleTotal) { if (!window.confirm('Amount given is less than total. Record anyway?')) return; }
     if (payMethod === 'split' && splitCovered < saleTotal) { if (!window.confirm('Split amounts less than total. Record anyway?')) return; }
 
     if (payMethod === 'mpesa') {
@@ -1940,10 +1950,12 @@ const loadStockTransfers = async () => {
   // ===== Till keyboard shortcuts (PC cashiers; harmless on touch screens) =====
   // F2 or / = scan box · ↑↓ + Enter = pick a suggestion · F4 Cash · F6 M-Pesa ·
   // F7 Split · F8 Airtel · F9 or Ctrl+Enter = complete sale · Esc = clear / new sale
+  // Enter: empty scan box -> payment box, payment box -> complete (sends the
+  // M-Pesa prompt, or retries a failed one), receipt -> new sale
   const [scanSel, setScanSel] = useState(-1);
   useEffect(() => { setScanSel(-1); }, [scan]);
   const posKeysRef = useRef(null);
-  posKeysRef.current = { completeSale, saleCart, receipt, scan, stkStatus, showCloseShiftModal };
+  posKeysRef.current = { completeSale, focusTender, saleCart, receipt, scan, stkStatus, showCloseShiftModal };
   useEffect(() => {
     if (tab !== 'sales' || !activeShift) return undefined;
     const PAY_KEYS = { F4: 'cash', F6: 'mpesa', F7: 'split', F8: 'airtel' };
@@ -1954,7 +1966,24 @@ const loadStockTransfers = async () => {
       const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       const focusScan = () => { if (scanRef.current) { scanRef.current.focus(); scanRef.current.select(); } };
       if (e.key === 'F2' || (e.key === '/' && !typing)) { e.preventDefault(); focusScan(); return; }
-      if (PAY_KEYS[e.key]) { e.preventDefault(); if (!st.receipt) setPayMethod(PAY_KEYS[e.key]); return; }
+      if (PAY_KEYS[e.key]) {
+        e.preventDefault();
+        if (!st.receipt) { setPayMethod(PAY_KEYS[e.key]); st.focusTender(); }
+        return;
+      }
+      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing) {
+        // pop-ups, buttons, links and the scan box handle Enter themselves
+        if (e.defaultPrevented || (el && el.closest && el.closest('.blitz-admin-modal-overlay'))) return;
+        if (el && (el === scanRef.current || ['BUTTON', 'A', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+        if (st.receipt) { e.preventDefault(); setReceipt(null); setTimeout(focusScan, 0); return; }
+        // a quantity box in the cart: back to scanning
+        if (el && el.closest && el.closest('.pos-cart')) { e.preventDefault(); focusScan(); return; }
+        if (!st.saleCart.length || st.stkStatus === 'waiting') return;
+        e.preventDefault();
+        if (st.stkStatus === 'failed') { setStkStatus('idle'); setStkError(''); }
+        st.completeSale();
+        return;
+      }
       if (e.key === 'F9' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
         e.preventDefault();
         if (!st.receipt && st.saleCart.length && st.stkStatus !== 'waiting') st.completeSale();
@@ -1968,6 +1997,28 @@ const loadStockTransfers = async () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [tab, activeShift]);
+  // Esc closes whichever HQ pop-up is open; Enter also closes the shift summary
+  useEffect(() => {
+    if (!(showCloseShiftModal || shiftSummary || showFlashSaleModal || showCategoriesModal)) return undefined;
+    const onKey = (e) => {
+      const el = document.activeElement;
+      const onTop = document.querySelectorAll('.blitz-admin-modal-overlay').length > 1; // Z-report open over it
+      // the till's starting-cash box takes focus behind the summary, so only a
+      // button or link inside the summary keeps its own Enter
+      const ownEnter = el && el.closest && el.closest('.blitz-admin-modal-overlay') && ['BUTTON', 'A'].includes(el.tagName);
+      if (e.key === 'Enter' && shiftSummary && !onTop && !ownEnter) {
+        e.preventDefault(); setShiftSummary(null); return;
+      }
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (showCloseShiftModal) setShowCloseShiftModal(false);
+      else if (shiftSummary) setShiftSummary(null);
+      else if (showFlashSaleModal) setShowFlashSaleModal(false);
+      else if (showCategoriesModal) setShowCategoriesModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showCloseShiftModal, shiftSummary, showFlashSaleModal, showCategoriesModal]);
   const onScanKeyDown = (e) => {
     if (!scanMatches.length) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setScanSel(i => (i + 1) % scanMatches.length); }
@@ -2667,6 +2718,7 @@ ${shopFooter()}
                 type="text" 
                 inputMode="decimal"
                 placeholder="Enter starting cash balance (KES)" 
+                autoFocus
                 value={startingCashInput} 
                 onChange={e => {
                   const val = e.target.value;
@@ -2757,7 +2809,7 @@ ${shopFooter()}
                 <div className="receipt-actions">
                   <button className="blitz-admin-btn small" onClick={() => window.print()}>🖨 Print</button>
                   {receiptWALink && <a className="cr-remind" href={receiptWALink} target="_blank" rel="noreferrer">📱 WhatsApp</a>}
-                  <button className="blitz-admin-btn small" onClick={() => setReceipt(null)}>New sale</button>
+                  <button className="blitz-admin-btn small" autoFocus onClick={() => { setReceipt(null); setTimeout(() => scanRef.current && scanRef.current.focus(), 0); }}>New sale</button>
                 </div>
               </div>
             ) : (
@@ -2770,10 +2822,10 @@ ${shopFooter()}
                   <button className={payMethod==="split"?"on":""} onClick={() => setPayMethod("split")}>🔀 Split</button>
                 <button className={payMethod==="airtel"?"on":""} onClick={() => setPayMethod("airtel")}>📲 Airtel</button>
                 </div>
-                {payMethod === "cash" && <div className="pos-cash"><label>Amount given<input type="text" inputMode="decimal" value={amountGiven} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setAmountGiven(val); }} placeholder="e.g. 500" /></label>{quickCash.length > 0 && <div className="pos-quick-cash">{quickCash.map((v, k) => <button type="button" key={v} className={parseFloat(amountGiven) === v ? 'on' : ''} onClick={() => setAmountGiven(String(v))}>{k === 0 ? 'Exact' : money(v)}</button>)}</div>}<div className={"pos-change" + (change > 0 ? " show" : "")}>Change to give: <b>{money(change)}</b></div></div>}
+                {payMethod === "cash" && <div className="pos-cash"><label>Amount given (blank = exact)<input ref={tenderRef} type="text" inputMode="decimal" value={amountGiven} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setAmountGiven(val); }} placeholder="e.g. 500" /></label>{quickCash.length > 0 && <div className="pos-quick-cash">{quickCash.map((v, k) => <button type="button" key={v} className={parseFloat(amountGiven) === v ? 'on' : ''} onClick={() => setAmountGiven(String(v))}>{k === 0 ? 'Exact' : money(v)}</button>)}</div>}<div className={"pos-change" + (change > 0 ? " show" : "")}>Change to give: <b>{money(change)}</b></div></div>}
                 {payMethod === "mpesa" && (
                   <div className="pos-cash">
-                    <label>Customer phone *<input type="tel" value={custPhone} onChange={e => setCustPhone(e.target.value)} placeholder="07xx xxx xxx" /></label>
+                    <label>Customer phone *<input ref={tenderRef} type="tel" value={custPhone} onChange={e => setCustPhone(e.target.value)} placeholder="07xx xxx xxx" /></label>
                     {stkStatus === "waiting" && <div className="stk-waiting">{stkSimulated ? "🧪 TEST SERVER — M-Pesa is simulated: no prompt is sent to the phone, the sale is marked paid in 3 seconds." : "📱 STK Push sent! Waiting for customer to enter PIN..."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)",textDecoration:"underline"}}>Cancel</button></div>}
                     {stkStatus === "confirmed" && <div className="stk-ok">{stkSimulated ? "🧪 Simulated payment recorded — no money moved (test server)" : "✅ Payment confirmed!"}</div>}
                     {stkStatus === "failed" && <div className="stk-fail">❌ {stkError || "Payment failed. Try again."}<button onClick={() => { setStkStatus("idle"); setStkError(""); }} style={{marginLeft:8,cursor:"pointer",background:"none",border:"none",color:"var(--orange)"}}>Retry</button></div>}
@@ -2801,10 +2853,10 @@ ${shopFooter()}
                     ))}
                   </div>
                 )}
-                {payMethod === "split" && <div className="pos-cash"><label>Cash part<input type="text" inputMode="decimal" value={cashPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setCashPart(val); }} placeholder="KES" /></label><label>M-Pesa part<input type="text" inputMode="decimal" value={mpesaPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setMpesaPart(val); }} placeholder="KES" /></label><div className="pos-change show">Covered: {money(splitCovered)} / {money(saleTotal)}</div></div>}
+                {payMethod === "split" && <div className="pos-cash"><label>Cash part<input ref={tenderRef} type="text" inputMode="decimal" value={cashPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setCashPart(val); }} placeholder="KES" /></label><label>M-Pesa part<input type="text" inputMode="decimal" value={mpesaPart} onChange={e => { const val = e.target.value; if (val === '' || /^\d*\.?\d*$/.test(val)) setMpesaPart(val); }} placeholder="KES" /></label><div className="pos-change show">Covered: {money(splitCovered)} / {money(saleTotal)}</div></div>}
                 {payMethod === "airtel" && <div className="pos-cash"><p style={{color:"var(--muted)",fontSize:".85rem"}}>Customer sends Airtel Money manually to your number. Confirm after you see it on your phone.</p></div>}
-                <button className="blitz-admin-btn pos-complete" disabled={!saleCart.length} onClick={completeSale}>Complete sale</button>
-                <div className="pos-keys" aria-hidden="true"><span><kbd>F2</kbd> scan</span><span><kbd>↑↓</kbd> pick</span><span><kbd>F4</kbd> cash</span><span><kbd>F6</kbd> M-Pesa</span><span><kbd>F9</kbd> complete</span><span><kbd>Esc</kbd> clear</span></div>
+                <button ref={completeRef} className="blitz-admin-btn pos-complete" disabled={!saleCart.length || (payMethod === "mpesa" && stkStatus === "waiting")} onClick={completeSale}>{payMethod === "mpesa" ? (stkStatus === "waiting" ? "Waiting for PIN…" : stkStatus === "failed" ? "Send prompt again" : "Send M-Pesa prompt") : "Complete sale"}</button>
+                <div className="pos-keys" aria-hidden="true"><span><kbd>F2</kbd> scan</span><span><kbd>↑↓</kbd> pick</span><span><kbd>F4</kbd> cash</span><span><kbd>F6</kbd> M-Pesa</span><span><kbd>Enter</kbd> pay / complete</span><span><kbd>F9</kbd> complete</span><span><kbd>Esc</kbd> clear</span></div>
               </>
             )}
             <div className="pos-recent">
@@ -2835,6 +2887,7 @@ ${shopFooter()}
                 type="text" 
                 inputMode="decimal"
                 placeholder="Enter actual closing cash balance (KES)" 
+                autoFocus
                 value={closingCashInput} 
                 onChange={e => {
                   const val = e.target.value;
@@ -2879,7 +2932,7 @@ ${shopFooter()}
             </div>
 
             <ShiftZReportButton api={extrasApi} shiftId={shiftSummary.shiftId} />
-            <button className="blitz-admin-btn" style={{width:'100%',padding:12}} onClick={() => setShiftSummary(null)}>Got it, Close Report</button>
+            <button className="blitz-admin-btn" autoFocus style={{width:'100%',padding:12}} onClick={() => setShiftSummary(null)}>Got it, Close Report</button>
           </div>
         </div>
       )}
@@ -3141,6 +3194,7 @@ ${shopFooter()}
                           placeholder="Set transport fee"
                           value={feeInputs[o._id] ?? (o.deliveryFee ?? '')}
                           onChange={e => setFeeInputs({ ...feeInputs, [o._id]: e.target.value })}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.nextElementSibling?.click(); } }}
                           style={{width: 110, padding: '4px 8px', fontSize: '.72rem', borderRadius: 6, background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)'}}
                         />
                         <button
@@ -3644,7 +3698,7 @@ ${shopFooter()}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginBottom:16}}>
             <h3 style={{fontSize:'.95rem',marginBottom:10}}>🔍 Lookup Customer</h3>
             <div className="exp-form" style={{display:'flex',gap:8}}>
-              <input type="tel" value={loyaltyPhone} onChange={e => setLoyaltyPhone(e.target.value)} placeholder="Enter phone number" style={{flex:1}} />
+              <input type="tel" value={loyaltyPhone} onChange={e => setLoyaltyPhone(e.target.value)} onKeyDown={enterTo(lookupLoyalty)} placeholder="Enter phone number" style={{flex:1}} />
               <button className="blitz-admin-btn small" onClick={lookupLoyalty}>Search</button>
             </div>
             {loyaltyData && (
@@ -3724,7 +3778,7 @@ ${shopFooter()}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:16,marginBottom:16}}>
             <h3 style={{fontSize:'.95rem',marginBottom:10}}>⚙️ Loyalty Controls</h3>
             {loyaltySettings ? (
-              <div style={{display:'flex',flexDirection:'column',gap:10}}>
+              <div style={{display:'flex',flexDirection:'column',gap:10}} onKeyDown={enterTo(saveLoyaltySettings)}>
                 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
                   <label style={{fontSize:'.78rem',color:'var(--muted)'}}>KES per point (earn rate)
                     <input type="number" value={loyaltySettings.earnRate} onChange={e => setLoyaltySettings(s => ({ ...s, earnRate: e.target.value }))} />
@@ -3811,6 +3865,7 @@ ${shopFooter()}
 
             <div style={{borderTop:'1px solid var(--line)',marginTop:14,paddingTop:14}}>
               <h4 style={{fontSize:'.85rem',marginBottom:8,color:'var(--muted)'}}>✏️ Manual points (bonus or claw-back)</h4>
+              <div onKeyDown={enterTo(applyManualPoints)}>
               <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}}>
                 <input type="tel" value={manualPhone} onChange={e => setManualPhone(e.target.value)} placeholder="Phone" />
                 <input type="number" value={manualAmt} onChange={e => setManualAmt(e.target.value)} placeholder="+/- points" />
@@ -3818,6 +3873,7 @@ ${shopFooter()}
               <div style={{display:'flex',gap:8,marginTop:8}}>
                 <input value={manualReason} onChange={e => setManualReason(e.target.value)} placeholder="Reason (e.g. fraud, birthday bonus, event)" style={{flex:1}} />
                 <button className="blitz-admin-btn small" onClick={applyManualPoints}>Apply</button>
+              </div>
               </div>
             </div>
           </div>
@@ -4284,6 +4340,7 @@ ${shopFooter()}
               <label style={{display:'flex',flexDirection:'column',gap:4,fontSize:'.8rem'}}>
                 Discount Percentage (%):
                 <input 
+                  autoFocus
                   type="number" 
                   min="1" 
                   max="99" 
@@ -4330,6 +4387,7 @@ ${shopFooter()}
               <input 
                 type="text" 
                 placeholder="New category name (e.g. Snacks)" 
+                autoFocus
                 value={newCategoryName} 
                 onChange={e => setNewCategoryName(e.target.value)} 
                 required 

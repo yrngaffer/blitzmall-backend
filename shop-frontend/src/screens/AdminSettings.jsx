@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SettingsGroup, SettingsRow, Toggle, PillButton, ConfirmSheet } from '../components/SettingsKit';
 import { APP_VERSION } from '../version.generated';
+import { enterTo } from '../enterKey';
 import { deviceAlertsStatus, openDeviceSettings, phoneBrandGuide, pushPermission } from '../push';
 
 const LIVE_API = 'https://blitzmall-backend.onrender.com/api';
@@ -313,6 +314,8 @@ export default function AdminSettings({ ctx }) {
 
   const platform = updater() ? 'Windows desktop app' : isNative() ? 'Android app' : 'Web browser';
 
+  const pwEnter = enterTo(() => { if (!pwBusy && pw.current && pw.next) changePassword(); });
+
   return (
     <div className="ui-page" style={{ maxWidth: 820 }}>
       <SettingsGroup title="My account">
@@ -320,9 +323,9 @@ export default function AdminSettings({ ctx }) {
         <SettingsRow icon="🔑" tone="gold" label="Change password" sub="Signs you out on every other device" onClick={() => { setPwOpen(o => !o); setPwMsg(''); }} />
         {pwOpen && (
           <>
-            <div className="ui-field"><label>Current password</label><input type="password" autoComplete="current-password" value={pw.current} onChange={e => setPw(p => ({ ...p, current: e.target.value }))} /></div>
-            <div className="ui-field"><label>New password</label><input type="password" autoComplete="new-password" value={pw.next} onChange={e => setPw(p => ({ ...p, next: e.target.value }))} /></div>
-            <div className="ui-field"><label>Repeat new password</label><input type="password" autoComplete="new-password" value={pw.confirm} onChange={e => setPw(p => ({ ...p, confirm: e.target.value }))} /></div>
+            <div className="ui-field"><label>Current password</label><input type="password" autoFocus autoComplete="current-password" value={pw.current} onChange={e => setPw(p => ({ ...p, current: e.target.value }))} onKeyDown={pwEnter} /></div>
+            <div className="ui-field"><label>New password</label><input type="password" autoComplete="new-password" value={pw.next} onChange={e => setPw(p => ({ ...p, next: e.target.value }))} onKeyDown={pwEnter} /></div>
+            <div className="ui-field"><label>Repeat new password</label><input type="password" autoComplete="new-password" value={pw.confirm} onChange={e => setPw(p => ({ ...p, confirm: e.target.value }))} onKeyDown={pwEnter} /></div>
             <SettingsRow label="" right={<PillButton onClick={changePassword} disabled={pwBusy || !pw.current || !pw.next}>{pwBusy ? 'Saving…' : 'Save new password'}</PillButton>} />
           </>
         )}
@@ -353,7 +356,8 @@ export default function AdminSettings({ ctx }) {
               </div>
               <div className="ui-field">
                 <label>2. Enter the 6-digit code it shows</label>
-                <input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="123456" value={mfaCode} onChange={e => setMfaCode(e.target.value)} />
+                <input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="123456" value={mfaCode} onChange={e => setMfaCode(e.target.value)}
+                  onKeyDown={enterTo(() => { if (!mfaBusy && mfaCode.trim().length >= 6) activateMfa(); })} />
               </div>
               <SettingsRow label="" right={<span style={{ display: 'flex', gap: 8 }}>
                 <PillButton kind="ghost" onClick={() => { setMfaSetup(null); setMfaCode(''); }}>Cancel</PillButton>
