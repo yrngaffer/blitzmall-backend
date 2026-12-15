@@ -11,7 +11,7 @@ const DEFAULT_PHONE = '0742540347';
 const DEFAULT_LOCATION = 'Matunda, Eldoret-Kitale road, 30205';
 
 // Where people download the apps. The website always holds the newest builds.
-const DOWNLOAD_PAGE = 'https://yrngaffer.github.io/#apps';
+const DOWNLOAD_PAGE = 'https://redmanstores.github.io/#apps';
 
 const APP_VERSION = (() => {
   try { return require(path.join(ROOT, 'shop-frontend/package.json')).version; } catch (e) { return 'unknown'; }

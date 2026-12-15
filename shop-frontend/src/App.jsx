@@ -27,7 +27,7 @@ const Admin = React.lazy(() => import('./Admin'));
 
 const API_URL = getDefaultApiUrl();
 // Where Share, Invite and Update send people to get the app.
-const DOWNLOAD_PAGE = 'https://yrngaffer.github.io/#apps';
+const DOWNLOAD_PAGE = 'https://redmanstores.github.io/#apps';
 const PRODUCTS_CACHE_KEY = 'blitz_products_cache';
 const ORDERS_CACHE_KEY = 'blitz_orders_cache';
 const OFFLINE_ORDERS_KEY = 'blitz_offline_orders';

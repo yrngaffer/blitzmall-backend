@@ -46,7 +46,7 @@ describe('Loyalty Controls routes are reachable', () => {
 });
 
 describe('Old APK links', () => {
-  const PAGE = 'https://yrngaffer.github.io/#apps';
+  const PAGE = 'https://redmanstores.github.io/#apps';
 
   it('every APK link opens the download page on the website', async () => {
     for (const file of ['blitzmall-v3.apk', 'blitzmall-v10.apk', 'blitzmall-latest.apk']) {

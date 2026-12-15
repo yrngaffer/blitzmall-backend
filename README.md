@@ -12,7 +12,7 @@ Online shop + POS + admin dashboard for Blitz Mall (Matunda, Kakamega).
 
 **Install (first time):** download the latest APK and allow "Install from unknown sources" when prompted.
 
-- Download page: **https://yrngaffer.github.io/#apps** (newest Android and Windows apps)
+- Download page: **https://redmanstores.github.io/#apps** (newest Android and Windows apps)
 - The in-app Share screen shows a QR code for that page. Old APK links (`/apk/blitzmall-v3.apk` etc.) open it too.
 
 **Update (no reinstall needed):** the app checks for updates on every launch. If a newer web bundle exists, it downloads it in the background and applies it the next time you reopen the app — your data, login and basket are untouched.
