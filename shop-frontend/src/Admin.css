@@ -41,7 +41,7 @@ input, textarea, select {
 
 /* SHELL */
 .blitz-hq-shell { min-height:100vh; background:var(--bg); color:var(--text); }
-.blitz-admin-header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; background:rgba(10,10,12,.9); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:20; }
+.blitz-admin-header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; background:rgba(10,10,12,.96); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:20; }
 .blitz-admin-brand { display:flex; align-items:center; gap:8px; font-family:"Unbounded",sans-serif; font-size:1rem; }
 .blitz-admin-brand b { background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent; }
 .blitz-admin-head-right { display:flex; align-items:center; gap:10px; }

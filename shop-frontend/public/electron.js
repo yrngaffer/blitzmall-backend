@@ -257,7 +257,10 @@ function createWindow({ hidden = false } = {}) {
       contextIsolation: true,
       // Safe bridge for the in-app "Check for Updates" button (Settings →
       // App Updates) — exposes only the auto-updater, nothing else.
-      preload: preloadPath
+      preload: preloadPath,
+      // Checking spelling on every key press slows typing on shop PCs, and
+      // till boxes hold product names, codes and numbers anyway.
+      spellcheck: false
     }
   });
 

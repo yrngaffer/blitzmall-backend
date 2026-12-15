@@ -1903,6 +1903,76 @@ const loadStockTransfers = async () => {
     return React.createElement('span', {className:'tag ok'}, 'Exp ' + fmt(d));
   };
 
+  // The stock list only redraws when the products, the search result or a
+  // folded section changes, so typing anywhere on the page stays quick.
+  const invActions = useRef({});
+  invActions.current = { editProduct, delProduct };
+  const inventoryList = React.useMemo(() => (
+            filtered.length === 0 ? <p className="blitz-admin-empty">{inventoryCategory ? `No items in "${inventoryCategory}"` : 'No items yet.'}</p> : (
+              <div className="blitz-admin-list">{invGroups.map(([cat, items]) => {
+                const collapsed = !!collapsedCats[cat];
+                return (
+                  <div className="inv-group" key={cat}>
+                    <button type="button" className="inv-group-head" onClick={() => setCollapsedCats(c => ({ ...c, [cat]: !c[cat] }))} title={collapsed ? `Expand ${cat} section` : `Collapse ${cat} section`}>
+                      <span className="inv-group-title">🗂️ {cat}</span>
+                      <span className="inv-group-meta">{items.length} item{items.length !== 1 ? 's' : ''} · {money(items.reduce((s, p) => s + (p.stock || 0), 0))} in stock</span>
+                      <span className={`inv-group-arrow${collapsed ? '' : ' open'}`}>▾</span>
+                    </button>
+                    {!collapsed && (
+                      <div className="inv-group-body">
+                {items.map(p => {
+                const margin = (p.price||0)-(p.buyingPrice||0);
+                return (
+                  <div className="blitz-admin-item" key={p._id}>
+                    <div className="blitz-admin-thumb">{p.image ? (Array.isArray(p.image) ? <img src={p.image[0]} alt={p.name} loading="lazy"/> : <img src={p.image} alt={p.name} loading="lazy"/>) : "🛍️"}</div>
+                    <div className="blitz-admin-item-main">
+                      <div className="blitz-admin-item-top">
+                        <b>{p.name}</b>
+                        {stockTag(p.stock)}
+                        {typeof p.reorderLevel === 'number' && typeof p.stock === 'number' && p.stock > 0 && p.stock <= p.reorderLevel && (
+                          <span title={`At or below its re-order level (${p.reorderLevel})`} style={{ background:'rgba(255,122,26,0.15)', color:'var(--orange)', border:'1px solid var(--orange)', borderRadius:'6px', fontSize:'0.66rem', padding:'2px 6px', fontWeight:700, marginLeft:'6px' }}>↩︎ Re-order</span>
+                        )}
+                        {expiryTag(p.expiryDate)}
+                        {p.isFlashSale && (
+                          <span className="flash-sale-badge" style={{
+                            background: 'rgba(255,122,26,0.15)',
+                            color: 'var(--orange)',
+                            border: '1px solid var(--orange)',
+                            borderRadius: '6px',
+                            fontSize: '0.68rem',
+                            padding: '2px 6px',
+                            fontWeight: 'bold',
+                            marginLeft: '6px'
+                          }}>
+                            ⚡ SALE -{p.flashSaleDiscount}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="blitz-admin-item-sub"><span className="blitz-admin-cat">{p.category||"Other"}</span>{p.barcode && <span className="blitz-admin-bc">#{p.barcode}</span>}</div>
+                      <div className="blitz-admin-item-prices"><span>Buy {money(p.buyingPrice||0)}</span><span>Sell {money(p.price||0)}</span><span className={margin>=0?"profit":"loss"}>Margin {money(margin)}{(p.price||0)>0 ? ` (${Math.round(margin/(p.price||1)*100)}%)` : ''}</span></div>
+                    </div>
+                    <div className="blitz-admin-item-actions">
+                      <button onClick={() => {
+                        setFlashSaleProduct(p);
+                        setFlashSaleDiscountInput(p.flashSaleDiscount ? String(p.flashSaleDiscount) : '30');
+                        setFlashSaleDurationInput('24');
+                        setShowFlashSaleModal(true);
+                      }} title="Configure Flash Sale">⚡</button>
+                      <button onClick={() => invActions.current.editProduct(p)}>✏️</button>
+                      <button onClick={() => invActions.current.delProduct(p._id)}>🗑️</button>
+                      </div>
+                    </div>
+                  );
+                })}
+                </div>
+              )}
+            </div>
+          );
+        })}</div>
+            )
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ), [invGroups, collapsedCats, inventoryCategory, filtered.length]);
+
   const pid = (p) => p._id || p.id;
   const stockOf = (id) => { const p = products.find(x => pid(x) === id); return p ? (p.stock ?? null) : null; };
   const addToSale = (p) => { const id = pid(p); setSaleCart(c => { const ex = c.find(i => i.productId === id); if (ex) return c.map(i => i.productId === id ? { ...i, qty: snapQty(i, i.qty + qtyStepOf(i)) } : i); return [...c, { productId: id, name: p.name, price: p.price||0, buyingPrice: p.buyingPrice||0, qty: qtyStepOf(p), unit: p.unit, soldLoose: p.soldLoose, qtyStep: p.qtyStep, bulkDeals: p.bulkDeals }]; }); setScan(''); setLastChange(null); if (scanRef.current) scanRef.current.focus(); };
@@ -2960,70 +3030,7 @@ ${shopFooter()}
             />
           )}
           <div className="blitz-admin-search"><span>🔍</span><input placeholder="Search name, barcode or category…" value={search} onChange={e => setSearch(e.target.value)} /></div>
-          {(
-            filtered.length === 0 ? <p className="blitz-admin-empty">{inventoryCategory ? `No items in "${inventoryCategory}"` : 'No items yet.'}</p> : (
-              <div className="blitz-admin-list">{invGroups.map(([cat, items]) => {
-                const collapsed = !!collapsedCats[cat];
-                return (
-                  <div className="inv-group" key={cat}>
-                    <button type="button" className="inv-group-head" onClick={() => setCollapsedCats(c => ({ ...c, [cat]: !c[cat] }))} title={collapsed ? `Expand ${cat} section` : `Collapse ${cat} section`}>
-                      <span className="inv-group-title">🗂️ {cat}</span>
-                      <span className="inv-group-meta">{items.length} item{items.length !== 1 ? 's' : ''} · {money(items.reduce((s, p) => s + (p.stock || 0), 0))} in stock</span>
-                      <span className={`inv-group-arrow${collapsed ? '' : ' open'}`}>▾</span>
-                    </button>
-                    {!collapsed && (
-                      <div className="inv-group-body">
-                {items.map(p => {
-                const margin = (p.price||0)-(p.buyingPrice||0);
-                return (
-                  <div className="blitz-admin-item" key={p._id}>
-                    <div className="blitz-admin-thumb">{p.image ? (Array.isArray(p.image) ? <img src={p.image[0]} alt={p.name} loading="lazy"/> : <img src={p.image} alt={p.name} loading="lazy"/>) : "🛍️"}</div>
-                    <div className="blitz-admin-item-main">
-                      <div className="blitz-admin-item-top">
-                        <b>{p.name}</b>
-                        {stockTag(p.stock)}
-                        {typeof p.reorderLevel === 'number' && typeof p.stock === 'number' && p.stock > 0 && p.stock <= p.reorderLevel && (
-                          <span title={`At or below its re-order level (${p.reorderLevel})`} style={{ background:'rgba(255,122,26,0.15)', color:'var(--orange)', border:'1px solid var(--orange)', borderRadius:'6px', fontSize:'0.66rem', padding:'2px 6px', fontWeight:700, marginLeft:'6px' }}>↩︎ Re-order</span>
-                        )}
-                        {expiryTag(p.expiryDate)}
-                        {p.isFlashSale && (
-                          <span className="flash-sale-badge" style={{
-                            background: 'rgba(255,122,26,0.15)',
-                            color: 'var(--orange)',
-                            border: '1px solid var(--orange)',
-                            borderRadius: '6px',
-                            fontSize: '0.68rem',
-                            padding: '2px 6px',
-                            fontWeight: 'bold',
-                            marginLeft: '6px'
-                          }}>
-                            ⚡ SALE -{p.flashSaleDiscount}%
-                          </span>
-                        )}
-                      </div>
-                      <div className="blitz-admin-item-sub"><span className="blitz-admin-cat">{p.category||"Other"}</span>{p.barcode && <span className="blitz-admin-bc">#{p.barcode}</span>}</div>
-                      <div className="blitz-admin-item-prices"><span>Buy {money(p.buyingPrice||0)}</span><span>Sell {money(p.price||0)}</span><span className={margin>=0?"profit":"loss"}>Margin {money(margin)}{(p.price||0)>0 ? ` (${Math.round(margin/(p.price||1)*100)}%)` : ''}</span></div>
-                    </div>
-                    <div className="blitz-admin-item-actions">
-                      <button onClick={() => {
-                        setFlashSaleProduct(p);
-                        setFlashSaleDiscountInput(p.flashSaleDiscount ? String(p.flashSaleDiscount) : '30');
-                        setFlashSaleDurationInput('24');
-                        setShowFlashSaleModal(true);
-                      }} title="Configure Flash Sale">⚡</button>
-                      <button onClick={() => editProduct(p)}>✏️</button>
-                      <button onClick={() => delProduct(p._id)}>🗑️</button>
-                      </div>
-                    </div>
-                  );
-                })}
-                </div>
-              )}
-            </div>
-          );
-        })}</div>
-            )
-          )}
+          {inventoryList}
 
           {/* PRICING RULES */}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginTop:20,marginBottom:16}}>
