@@ -1,39 +1,17 @@
 // App/OTA update info, old-APK redirects and the health probe.
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ROOT, SHOP_COORDS } = require('../lib/config');
 const { col } = require('../lib/db');
 
-const APK_DIR = path.join(ROOT, 'shop-frontend/downloads');
 const OTA_LATEST = path.join(ROOT, 'shop-frontend/ota/latest.json');
 const PC_RELEASES_REPO_DEFAULT = 'yrngaffer/blitzmall-backend';
+// Shop contact shown when neither the server settings nor a branch has one.
+const DEFAULT_PHONE = '0742540347';
+const DEFAULT_LOCATION = 'Matunda, Eldoret-Kitale road, 30205';
 
-// Newest downloadable APK. Picks by filename version first (blitzmall-v8.apk →
-// 8), mtime second: on a fresh Render checkout every file shares the deploy
-// mtime, so sorting by mtime alone could serve an OLD apk as "latest".
-function latestApk() {
-  const apks = fs.readdirSync(APK_DIR)
-    .filter(f => f.toLowerCase().endsWith('.apk'))
-    .map(f => {
-      const m = f.match(/[vV](\d+)/);
-      return { f, t: fs.statSync(path.join(APK_DIR, f)).mtimeMs, v: m ? parseInt(m[1], 10) : 0 };
-    })
-    .sort((a, b) => (b.v - a.v) || (b.t - a.t));
-  return apks[0] || null;
-}
-
-// SHA-256 of the newest APK, so anyone sideloading it can check the download
-// (published on the Share screen / /api/app-info). Cached per file + mtime.
-let apkHashCache = { key: '', sha256: null };
-function apkSha256(latest) {
-  const key = `${latest.f}:${latest.t}`;
-  if (apkHashCache.key !== key) {
-    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(APK_DIR, latest.f))).digest('hex');
-    apkHashCache = { key, sha256 };
-  }
-  return apkHashCache.sha256;
-}
+// Where people download the apps. The website always holds the newest builds.
+const DOWNLOAD_PAGE = 'https://yrngaffer.github.io/#apps';
 
 const APP_VERSION = (() => {
   try { return require(path.join(ROOT, 'shop-frontend/package.json')).version; } catch (e) { return 'unknown'; }
@@ -46,37 +24,17 @@ const otaVersion = () => {
 };
 
 module.exports = function register(app) {
-  // Reports the newest downloadable APK so the in-app Share/QR screen always
-  // links to the latest build automatically — drop a new blitzmall-vN.apk into
-  // shop-frontend/downloads/ on release and the app picks it up.
+  // Where the in-app Share, Invite and Update buttons send people. The field is
+  // still called apkUrl because apps already on phones read that name.
   app.get('/api/app-info', (req, res) => {
-    try {
-      const latest = latestApk();
-      if (!latest) return res.json({ apkUrl: null });
-      const base = `${req.protocol}://${req.get('host')}`;
-      res.json({
-        apkUrl: `${base}/apk/${encodeURIComponent(latest.f)}`,
-        fileName: latest.f,
-        version: new Date(latest.t).toISOString().slice(0, 10),
-        sha256: apkSha256(latest),
-      });
-    } catch (e) {
-      console.error('app-info error:', e);
-      res.json({ apkUrl: null });
-    }
+    res.json({ apkUrl: DOWNLOAD_PAGE, version: APP_VERSION });
   });
 
-  // Old APK links (shared invites pointed at blitzmall-v3.apk, the README at
-  // v7…) keep working after old builds are removed: any APK that no longer
-  // exists redirects to the newest one. Existing files are served by the
-  // static /apk middleware before this route is reached.
+  // Old QR codes and shared invites point at /apk/blitzmall-vN.apk. Every one
+  // of them now opens the download page.
   app.get('/apk/:file', (req, res, next) => {
-    try {
-      if (!/\.apk$/i.test(req.params.file)) return next();
-      const latest = latestApk();
-      if (!latest) return next();
-      res.redirect(302, `/apk/${encodeURIComponent(latest.f)}`);
-    } catch (e) { next(); }
+    if (!/\.apk$/i.test(req.params.file)) return next();
+    res.redirect(302, DOWNLOAD_PAGE);
   });
 
   // Reports the newest over-the-air web bundle for the native app. The mobile app
@@ -123,24 +81,24 @@ module.exports = function register(app) {
 
   // Public shop contact for the apps' Help & support screens. Set SHOP_PHONE /
   // SHOP_WHATSAPP / SHOP_LOCATION on the server, or the first active branch's
-  // phone and location are used. Nothing is shown when no number is known.
+  // phone and location are used, then the defaults at the top of this file.
   app.get('/api/shop-info', async (req, res) => {
     try {
       let branch = null;
       try { branch = await col.branches.findOne({ active: true }); } catch (e) { branch = null; }
-      const phone = process.env.SHOP_PHONE || (branch && branch.phone) || '';
+      const phone = process.env.SHOP_PHONE || (branch && branch.phone) || DEFAULT_PHONE;
       res.json({
         name: process.env.SHOP_NAME || 'Blitz Mall',
         phone,
         whatsapp: process.env.SHOP_WHATSAPP || phone,
-        location: process.env.SHOP_LOCATION || (branch && branch.location) || 'Matunda, Kakamega',
+        location: process.env.SHOP_LOCATION || (branch && branch.location) || DEFAULT_LOCATION,
         coords: SHOP_COORDS,
         // Buy Goods till customers can pay by hand when the prompt fails.
         tillNumber: (process.env.MPESA_TILL_NUMBER || '').trim() || (process.env.DEV_SERVER === '1' ? 'TEST TILL' : '')
       });
     } catch (e) {
       console.error('shop-info error:', e);
-      res.json({ name: 'Blitz Mall', phone: '', whatsapp: '', location: 'Matunda, Kakamega', coords: SHOP_COORDS });
+      res.json({ name: 'Blitz Mall', phone: DEFAULT_PHONE, whatsapp: DEFAULT_PHONE, location: DEFAULT_LOCATION, coords: SHOP_COORDS });
     }
   });
 

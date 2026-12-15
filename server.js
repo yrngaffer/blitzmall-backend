@@ -87,9 +87,6 @@ app.use(cors((req, cb) => cb(null, {
   exposedHeaders: ['X-Renewed-Token', 'ETag']
 })));
 
-// Downloadable APK(s) live OUTSIDE the web build so they aren't bundled into the
-// app itself. Still served at the same /apk/... URL the Share screen/QR use.
-app.use('/apk', express.static(path.join(ROOT, 'shop-frontend/downloads')));
 // Self-hosted over-the-air web bundles for the native app (see /api/native-update)
 app.use('/updates', express.static(path.join(ROOT, 'shop-frontend/ota')));
 // Serve React frontend

@@ -26,6 +26,8 @@ import { waShareLink } from './whatsapp';
 const Admin = React.lazy(() => import('./Admin'));
 
 const API_URL = getDefaultApiUrl();
+// Where Share, Invite and Update send people to get the app.
+const DOWNLOAD_PAGE = 'https://yrngaffer.github.io/#apps';
 const PRODUCTS_CACHE_KEY = 'blitz_products_cache';
 const ORDERS_CACHE_KEY = 'blitz_orders_cache';
 const OFFLINE_ORDERS_KEY = 'blitz_offline_orders';
@@ -1697,7 +1699,7 @@ function App() {
   // Phone share sheet where the browser has one (Chrome, Edge, Safari);
   // WhatsApp otherwise (the Android app's WebView and the PC app have none).
   const shareProduct = async (p) => {
-    const link = appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/';
+    const link = appInfo?.apkUrl || DOWNLOAD_PAGE;
     const text = `${p.name} — KES ${p.price} at Blitz Mall 🛒`;
     if (navigator.share) {
       try { await navigator.share({ title: p.name, text, url: link }); return; }
@@ -2816,7 +2818,7 @@ function App() {
           <div className="old-apk-banner" style={homeNoticeStyle}>
             <span style={{ fontSize: '1.3rem' }} aria-hidden="true">⬆️</span>
             <span style={{ flex: 1, fontSize: '.82rem', fontWeight: 600 }}>{t('Update BlitzMall to get alerts while the app is open')}</span>
-            <button type="button" className="ui-pill primary" onClick={() => { try { window.open(appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/', '_blank', 'noopener'); } catch (e) {} }}>{t('Update')}</button>
+            <button type="button" className="ui-pill primary" onClick={() => { try { window.open(appInfo?.apkUrl || DOWNLOAD_PAGE, '_blank', 'noopener'); } catch (e) {} }}>{t('Update')}</button>
             <button type="button" aria-label={t('Not now')} onClick={dismissOldApkBanner} style={noticeCloseStyle}>✕</button>
           </div>
         )}
@@ -3846,7 +3848,7 @@ function App() {
   if (screen === 'share') {
     // Prefer the live "latest APK" reported by the server; fall back to the
     // known URL if the server can't be reached.
-    const apkUrl = appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/';
+    const apkUrl = appInfo?.apkUrl || DOWNLOAD_PAGE;
     const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(apkUrl)}`;
     
     return (
@@ -3859,7 +3861,7 @@ function App() {
           <div className="share-box">
             <BlitzLogo size={50} />
             <h3 style={{ marginTop: '12px', marginBottom: '4px', fontFamily: 'Unbounded, sans-serif', fontSize: '1.2rem' }}>Get BlitzMall App</h3>
-            <p className="muted" style={{ fontSize: '0.9rem' }}>Scan this QR code to download the Android APK directly onto your phone.</p>
+            <p className="muted" style={{ fontSize: '0.9rem' }}>Scan this QR code with a phone to open the download page.</p>
             {appInfo?.version && (
               <div style={{ fontSize: '0.72rem', color: 'var(--green)', marginBottom: 8 }}>
                 ✅ Latest version: {appInfo.version}
@@ -3870,7 +3872,7 @@ function App() {
               <img src={qrUrl} alt="App Download QR Code" />
             </div>
 
-            <p className="muted" style={{ fontSize: '0.9rem', marginBottom: '8px' }}>Or download directly using this link:</p>
+            <p className="muted" style={{ fontSize: '0.9rem', marginBottom: '8px' }}>Or use this link:</p>
             <div className="share-link-box" onClick={() => {
               navigator.clipboard.writeText(apkUrl);
               alert('Download link copied to clipboard!');
@@ -3884,7 +3886,7 @@ function App() {
             <div className="share-steps">
               <h4>📋 Installation Instructions:</h4>
               <ol>
-                <li>Scan the QR code or tap the link to download the <strong>blitzmall.apk</strong> file.</li>
+                <li>Open the page and press <strong>Android app (APK)</strong> under BlitzMall.</li>
                 <li>Open the downloaded file on your Android device.</li>
                 <li>If prompted, allow installation from "Unknown Sources" in your browser/settings.</li>
                 <li>Tap <strong>Install</strong> and follow the prompts to complete setup.</li>
@@ -3903,7 +3905,7 @@ function App() {
   if (screen === 'referral') {
     const myCode = custAccount?.referralCode || '…';
     const refCount = custAccount?.referralCount || 0;
-    const waMsg = (`Hey! 👋 Shop at Blitz Mall and we BOTH earn bonus loyalty points. Use my referral code when signing in: ${myCode} — download the app: ${appInfo?.apkUrl || 'https://blitzmall-backend.onrender.com/'}`);
+    const waMsg = (`Hey! 👋 Shop at Blitz Mall and we BOTH earn bonus loyalty points. Use my referral code when signing in: ${myCode} — download the app: ${appInfo?.apkUrl || DOWNLOAD_PAGE}`);
     return (
       <div className="screen with-nav">
         <header className="topbar"><button className="icon-btn back" onClick={goBack}>‹</button><h2 className="topbar-title">{t('Invite Friends')}</h2></header>

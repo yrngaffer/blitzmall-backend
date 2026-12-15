@@ -46,10 +46,21 @@ describe('Loyalty Controls routes are reachable', () => {
 });
 
 describe('Old APK links', () => {
-  it('a removed APK version redirects to the newest one', async () => {
-    const r = await request(app).get('/apk/blitzmall-v3.apk');
-    expect(r.statusCode).toBe(302);
-    expect(r.headers.location).toMatch(/^\/apk\/blitzmall-v\d+\.apk$/);
+  const PAGE = 'https://yrngaffer.github.io/#apps';
+
+  it('every APK link opens the download page on the website', async () => {
+    for (const file of ['blitzmall-v3.apk', 'blitzmall-v10.apk', 'blitzmall-latest.apk']) {
+      const r = await request(app).get('/apk/' + file);
+      expect(r.statusCode).toBe(302);
+      expect(r.headers.location).toBe(PAGE);
+    }
+  });
+
+  it('GET /api/app-info sends the app to the same page', async () => {
+    const r = await request(app).get('/api/app-info');
+    expect(r.statusCode).toBe(200);
+    expect(r.body.apkUrl).toBe(PAGE);
+    expect(r.body.version).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });
 
@@ -92,6 +103,8 @@ describe('Settings endpoints', () => {
     const r = await request(app).get('/api/shop-info');
     expect(r.statusCode).toBe(200);
     expect(r.body.name).toBeTruthy();
+    expect(r.body.phone).toMatch(/\d{9,}/);
+    expect(r.body.whatsapp).toMatch(/\d{9,}/);
     expect(r.body.coords).toEqual(expect.objectContaining({ lat: expect.any(Number), lng: expect.any(Number) }));
   });
 

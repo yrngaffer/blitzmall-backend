@@ -12,8 +12,8 @@ Online shop + POS + admin dashboard for Blitz Mall (Matunda, Kakamega).
 
 **Install (first time):** download the latest APK and allow "Install from unknown sources" when prompted.
 
-- Latest APK: **https://blitzmall-backend.onrender.com/api/app-info** (returns the newest `apkUrl`)
-- The in-app Share screen shows a QR code that always points at the newest APK. Old APK links (`/apk/blitzmall-v3.apk` etc.) redirect to the newest build.
+- Download page: **https://yrngaffer.github.io/#apps** (newest Android and Windows apps)
+- The in-app Share screen shows a QR code for that page. Old APK links (`/apk/blitzmall-v3.apk` etc.) open it too.
 
 **Update (no reinstall needed):** the app checks for updates on every launch. If a newer web bundle exists, it downloads it in the background and applies it the next time you reopen the app — your data, login and basket are untouched.
 
@@ -129,6 +129,6 @@ cd android && ./gradlew assembleRelease
 - `shop-frontend/src/` — React app (`App.jsx` customer app, `Admin.jsx` dashboard)
 - `shop-frontend/build/` — production web build (served at the root)
 - `shop-frontend/ota/` — self-hosted OTA bundle (`latest.json` + zip)
-- `shop-frontend/downloads/` — the current APK, served at `/apk/`
+- `shop-frontend/downloads/` — old APK builds, no longer served (`/apk/…` opens the website)
 - `shop-frontend/android/` — Capacitor Android project
 - `tests/` — backend jest tests (`npm test`); `tests/attacks.test.js` replays every security hole fixed in the October 2026 review
