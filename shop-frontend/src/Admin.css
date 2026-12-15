@@ -155,6 +155,28 @@ input, textarea, select {
 .blitz-admin-preview img { width:100%; border-radius:12px; border:1px solid var(--line); }
 .blitz-admin-form .blitz-admin-btn { margin-top:18px; }
 
+/* PRODUCT PHOTOS */
+.photo-finder { margin:14px 0 10px; }
+.photo-finder-title { font-weight:600; font-size:.88rem; margin-bottom:8px; }
+.photo-finder-title span { font-weight:400; font-size:.76rem; color:var(--muted); margin-left:6px; }
+.photo-finder-buttons { display:flex; gap:8px; flex-wrap:wrap; }
+.blitz-admin-form .photo-finder-buttons button, .blitz-admin-form label.photo-finder-upload { display:flex; flex-direction:row; align-items:center; margin:0; padding:9px 14px; border-radius:8px; font-size:.82rem; font-family:inherit; cursor:pointer; }
+.photo-finder-buttons button:disabled { opacity:.55; cursor:default; }
+.blitz-admin-form label.photo-finder-upload { background:var(--bg-2); border:1px solid var(--line); color:var(--text); }
+.photo-finder-upload input { display:none; }
+.photo-finder-clear { background:none; border:1px solid var(--red); color:var(--red); }
+.photo-finder-grid { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+.photo-tile { position:relative; width:124px; padding:0 0 5px; border:3px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg-2); cursor:pointer; font-family:inherit; text-align:center; }
+.photo-tile.on { border-color:var(--green); }
+.photo-tile:focus-visible { outline:2px solid var(--orange); outline-offset:2px; }
+.photo-tile img { display:block; width:100%; height:118px; object-fit:contain; background:#fff; }
+.photo-tile small { display:block; padding:5px 6px 0; font-size:.68rem; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.photo-tile-tag { position:absolute; top:4px; left:4px; padding:2px 6px; border-radius:5px; font-size:.66rem; font-weight:700; color:#fff; background:#8a5a00; }
+.photo-tile-tag.exact { background:#0b7a4b; }
+.photo-tile-tag.size { background:#a32020; }
+.photo-tile-tick { position:absolute; top:4px; right:4px; width:20px; height:20px; border-radius:50%; background:var(--green); color:#000; font-size:12px; font-weight:700; line-height:20px; }
+.photo-finder-status { min-height:1.2em; margin-top:8px; font-size:.8rem; color:var(--muted); }
+
 /* LIST */
 .blitz-admin-search { display:flex; align-items:center; gap:10px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:18px; }
 .blitz-admin-search input { flex:1; background:none; border:none; color:var(--text); font-size:1rem; font-family:inherit; }

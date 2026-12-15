@@ -5,6 +5,7 @@ import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab
 import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
 import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton } from './AdminBuying';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
+import ProductPhotos from './ProductPhotos';
 import AdminSettings from './screens/AdminSettings';
 import { useReauth } from './components/SettingsKit';
 import { getPushToken, onPushTap, sendRegistration, sendUnregister, lastPushToken, registeredToken, registeredAt } from './push';
@@ -81,123 +82,23 @@ const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString(
 const stars = (n) => '★'.repeat(Math.max(0,n)) + '☆'.repeat(Math.max(0,5-n));
 const fmt = (d) => d ? new Date(d).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' }) : '';
 
-// The online image finder is a back-office tool. It is only enabled on the
-// desktop ("PC") app — the Electron build or a desktop browser — and hidden on
-// the phone, where staff run the shop floor and shouldn't be hunting for photos.
-const isPcApp = (() => {
-  try {
-    const ua = (navigator.userAgent || '').toLowerCase();
-    const isMobileNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-    const isPhone = /android|iphone|ipad|ipod|mobile/.test(ua);
-    return /electron/.test(ua) || (!isMobileNative && !isPhone);
-  } catch (e) {
-    return false;
-  }
-})();
+const searchPhotos = (query) => fetch(`${API_URL}/products/search-images`, {
+  method: 'POST',
+  headers: authHeaders(),
+  body: JSON.stringify(query)
+});
 
 const AddStockForm = React.memo(({ initialForm, editingId, categories, setShowCategoriesModal, onSubmit, onNext, suppliers }) => {
   const [form, setForm] = React.useState(initialForm || BLANK);
-  const [searching, setSearching] = React.useState(false);
-  const [foundImages, setFoundImages] = React.useState([]);
-  const [selectedImages, setSelectedImages] = React.useState([]);
-  const autoSearchRef = useRef(null);
 
-  React.useEffect(() => {
-    setForm(initialForm || BLANK);
-    setFoundImages([]);
-    // If editing and product already has image URLs, pre-populate selectedImages
-    if (initialForm && initialForm.image) {
-      const imgs = Array.isArray(initialForm.image) ? initialForm.image : (typeof initialForm.image === 'string' && (initialForm.image.startsWith('http') || initialForm.image.startsWith('data:')) ? [initialForm.image] : []);
-      setSelectedImages(imgs);
-    } else {
-      setSelectedImages([]);
-    }
-  }, [initialForm]);
+  React.useEffect(() => { setForm(initialForm || BLANK); }, [initialForm]);
 
-  const onImage = (e) => { 
-    const f = e.target.files[0]; 
-    if (!f) return; 
-    const rd = new FileReader(); 
-    rd.onloadend = () => {
-      const dataUrl = rd.result;
-      setForm(s => ({ ...s, image: dataUrl }));
-      setSelectedImages([dataUrl]);
-    }; 
-    rd.readAsDataURL(f); 
-  };
+  const setPhotos = React.useCallback((change) => setForm(s => ({ ...s, ...change })), []);
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    // Use selected images if any, otherwise pass current form image
-    const imageToSave = selectedImages.length > 0 ? selectedImages : form.image;
-    onSubmit({ ...form, image: imageToSave });
+    onSubmit(form);
   };
-
-  const findPhotos = async (silent = false) => {
-    const name = form.name.trim();
-    const barcode = form.barcode.trim();
-    if (!name && !barcode) { if (!silent) alert('Enter a product name or barcode first'); return; }
-    setSearching(true);
-    setFoundImages([]);
-    try {
-      const res = await fetch(`${API_URL}/products/search-images`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({ name, barcode })
-      });
-      const data = await res.json();
-      if (data.images && data.images.length > 0) {
-        setFoundImages(data.images);
-        setSelectedImages(data.images); // auto-select all found
-        setForm(s => ({ ...s, image: data.images }));
-      } else if (!silent) {
-        alert('No accurate photos found for this product. Please upload one manually.');
-      }
-    } catch (e) {
-      console.error('Image search failed:', e);
-      if (!silent) alert('Could not search for photos right now. Please upload one manually.');
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const toggleImage = (url) => {
-    setSelectedImages(prev => {
-      const exists = prev.includes(url);
-      return exists ? prev.filter(u => u !== url) : [...prev, url];
-    });
-  };
-
-  // When selectedImages changes, sync to form.image
-  React.useEffect(() => {
-    if (selectedImages.length > 0) {
-      setForm(s => ({ ...s, image: selectedImages }));
-    }
-  }, [selectedImages]);
-
-  // Auto-search for product photos when name or barcode changes (debounced).
-  // Skipped entirely on the phone — the finder is a PC-only feature.
-  React.useEffect(() => {
-    if (!isPcApp) return;
-    if (autoSearchRef.current) clearTimeout(autoSearchRef.current);
-    const name = form.name.trim();
-    const barcode = form.barcode.trim();
-    if (!name && !barcode) {
-      setFoundImages([]);
-      return;
-    }
-    // Only auto-search if name is long enough or barcode is present
-    if (name.length < 2 && !barcode) return;
-    autoSearchRef.current = setTimeout(() => {
-      findPhotos(true);
-    }, 700);
-    return () => {
-      if (autoSearchRef.current) clearTimeout(autoSearchRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.name, form.barcode]);
-
-  const isImageUrl = (v) => typeof v === 'string' && (v.startsWith('http') || v.startsWith('data:'));
 
   return (
     <form className="blitz-admin-form" onSubmit={handleSubmit}>
@@ -244,113 +145,20 @@ const AddStockForm = React.memo(({ initialForm, editingId, categories, setShowCa
       <ProductSellingFields form={form} setForm={setForm} suppliers={suppliers} />
       <label className="blitz-admin-full" htmlFor="add-stock-desc">Description<textarea id="add-stock-desc" name="description" value={form.description} onChange={e => setForm(s=>({...s,description:e.target.value}))} placeholder="Optional notes for customers" /></label>
       
-      {/* ONLINE IMAGE FINDER */}
-      <div className="blitz-admin-full" style={{marginBottom:10}}>
-        <label style={{display:'flex', alignItems:'center', gap:8, marginBottom:8, fontWeight:600, fontSize:'.88rem'}}>
-          Product Photos
-          <span style={{fontWeight:400,fontSize:'.72rem',color:'var(--muted)'}}>{isPcApp ? '(Auto-found · 4K quality, or upload)' : '(Upload)'}</span>
-        </label>
-        <div style={{display:'flex', gap:8}}>
-          {isPcApp && (
-          <button type="button" className="blitz-admin-btn small" onClick={findPhotos} disabled={searching || (!form.name && !form.barcode)}
-            style={{
-              background: 'var(--orange)',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 8,
-              padding: '8px 14px',
-              fontSize: '.82rem',
-              cursor: searching ? 'wait' : 'pointer',
-              fontFamily: 'inherit',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6
-            }}>
-            {searching ? '⏳ Searching...' : '🔍 Find Photos Online'}
-          </button>
-          )}
-          <label className="blitz-admin-btn small" style={{
-            background: 'var(--bg-2)',
-            border: '1px solid var(--line)',
-            borderRadius: 8,
-            padding: '8px 14px',
-            fontSize: '.82rem',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            color: 'var(--text)'
-          }}>
-            📁 Upload
-            <input type="file" accept="image/*" onChange={onImage} style={{display:'none'}} />
-          </label>
-          {selectedImages.length > 0 && (
-            <button type="button" className="blitz-admin-btn small" onClick={() => { setSelectedImages([]); setFoundImages([]); setForm(s => ({ ...s, image: null })); }} 
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--red)',
-                color: 'var(--red)',
-                borderRadius: 8,
-                padding: '8px 14px',
-                fontSize: '.82rem',
-                cursor: 'pointer',
-                fontFamily: 'inherit'
-              }}>✕ Clear</button>
-          )}
-        </div>
-      </div>
-
-      {/* Show found/selected images */}
-      {(() => {
-        // Determine which images to display: foundImages (from search), selectedImages, or form.image (editing)
-        const displayImages = foundImages.length > 0 ? foundImages : (selectedImages.length > 0 ? selectedImages : (form.image ? (Array.isArray(form.image) ? form.image : (isImageUrl(form.image) ? [form.image] : [])) : []));
-        if (displayImages.length === 0) return null;
-        return (
-          <div className="blitz-admin-full" style={{display:'flex', gap:10, flexWrap:'wrap', marginBottom:10}}>
-            {displayImages.map((url, i) => (
-              <div key={i} 
-                onClick={() => foundImages.length > 0 ? toggleImage(url) : null}
-                style={{
-                  width: 100,
-                  height: 100,
-                  borderRadius: 10,
-                  overflow: 'hidden',
-                  cursor: foundImages.length > 0 ? 'pointer' : 'default',
-                  border: selectedImages.includes(url) ? '3px solid var(--green)' : '3px solid var(--line)',
-                  opacity: foundImages.length > 0 && !selectedImages.includes(url) ? 0.5 : 1,
-                  transition: 'all 0.15s',
-                  position: 'relative',
-                  background: 'var(--bg-2)'
-                }}
-                title={selectedImages.includes(url) ? 'Selected — tap to remove' : 'Tap to select'}>
-                <img src={url} alt={`Product ${i + 1}`} style={{width:'100%',height:'100%',objectFit:'cover'}} 
-                  onError={(e) => { e.target.style.display='none'; }} />
-                {selectedImages.includes(url) && (
-                  <span style={{position:'absolute',top:2,right:2,background:'var(--green)',color:'#000',borderRadius:'50%',width:18,height:18,display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontWeight:'bold'}}>✓</span>
-                )}
-                <span style={{position:'absolute',bottom:2,left:2,background:'rgba(0,0,0,0.6)',color:'#fff',fontSize:10,padding:'1px 5px',borderRadius:4}}>
-                  {['Front','Back','Side'][i] || `#${i+1}`}
-                </span>
-              </div>
-            ))}
-          </div>
-        );
-      })()}
-
-      {selectedImages.length > 0 && (
-        <div className="blitz-admin-margin" style={{fontSize:'.78rem',color:'var(--green)',marginBottom:10}}>
-          ✅ {selectedImages.length} photo{selectedImages.length > 1 ? 's' : ''} selected. Tap any to remove.
-        </div>
-      )}
+      <ProductPhotos
+        name={form.name}
+        barcode={form.barcode}
+        category={form.category}
+        image={form.image}
+        startedWith={initialForm}
+        search={searchPhotos}
+        onChange={setPhotos}
+      />
 
       <div style={{ display: 'flex', gap: 10 }}>
         <button className="blitz-admin-btn" type="submit" style={{ flex: 1 }}>{editingId ? "Save changes" : "Add to inventory"}</button>
         {!editingId && (
-          <button className="blitz-admin-btn" type="button" onClick={() => {
-            const imageToSave = selectedImages.length > 0 ? selectedImages : form.image;
-            onNext({ ...form, image: imageToSave });
-          }} style={{ flex: 1, background: 'var(--orange)' }}>Next (Add & Keep Open)</button>
+          <button className="blitz-admin-btn" type="button" onClick={() => onNext(form)} style={{ flex: 1, background: 'var(--orange)' }}>Next (Add & Keep Open)</button>
         )}
       </div>
     </form>

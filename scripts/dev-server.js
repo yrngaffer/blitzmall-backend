@@ -18,8 +18,8 @@
 //     prompt) — live keys would take real money into a test database.
 //     `--simulate-mpesa` forces the simulation.
 //   * SMS, real push and KRA eTIMS submission are switched off, so nothing
-//     else reaches real phones or KRA. Optional keys in .env (Google image
-//     finder, Ollama) are still used.
+//     else reaches real phones or KRA. Optional keys in .env (Ollama)
+//     are still used.
 //
 // Open HQ / the shop, pick "Local Server (Development)" on the login screen,
 // and create the dev owner account on first sign-in.

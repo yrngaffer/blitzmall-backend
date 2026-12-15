@@ -2,8 +2,10 @@
 const { ObjectId } = require('mongodb');
 const { auditLog, authenticate, authorize, branchFilter, logAction, requirePermission } = require('../lib/auth');
 const { productCache } = require('../lib/cache');
+const { IS_TEST } = require('../lib/config');
 const { col } = require('../lib/db');
-const { autoFetchProductImage, isMobileUA, searchProductImages, upgradeImagesForClient } = require('../lib/images');
+const { isMobileUA, upgradeImagesForClient } = require('../lib/images');
+const { findPhotoLater, findProductPhotos } = require('../lib/photoFinder');
 const { searchImagesLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep, sendPushToAll } = require('../lib/notifications');
 const { applyPricingRules } = require('../lib/pricing');
@@ -83,17 +85,22 @@ module.exports = function register(app) {
     }
   });
 
-  // ---- Staff endpoint: search product images online by barcode or name ----
+  // ---- Staff endpoint: find product photos online by name or barcode ----
   app.post('/api/products/search-images', authenticate, searchImagesLimiter, async (req, res) => {
-    const { name, barcode } = req.body;
-    if (!name && !barcode) return res.status(400).json({ error: 'Product name or barcode required', images: [] });
+    const name = String(req.body.name || '').trim();
+    const barcode = String(req.body.barcode || '').trim();
+    const category = String(req.body.category || '').trim();
+    if (!name && !barcode) return res.status(400).json({ error: 'Product name or barcode required', images: [], results: [] });
 
     try {
-      const images = await searchProductImages(name, barcode);
-      res.json({ images });
+      const results = await findProductPhotos(name, barcode, category);
+      // Apps from before 0.1.72 only read images and select every one of them,
+      // so they get nothing but certain matches.
+      const images = results.filter(r => r.match === 'exact').slice(0, 3).map(r => r.url);
+      res.json({ images, results });
     } catch (e) {
       console.error('Image search failed:', e.message);
-      res.json({ images: [] }); // no fake/AI images — real photos only
+      res.json({ images: [], results: [] });
     }
   });
 
@@ -106,7 +113,7 @@ module.exports = function register(app) {
       const product = {
         name: String(name).trim().slice(0, 120), category: String(category || '').trim().slice(0, 60) || 'Other', barcode: String(barcode || '').trim().slice(0, 64),
         buyingPrice: parseFloat(buyingPrice) || 0, price: parseFloat(price) || 0, stock: Math.max(0, Math.round((parseFloat(stock) || 0) * 100) / 100),
-        description: String(description || '').slice(0, 2000), image: image || await autoFetchProductImage(name, barcode),
+        description: String(description || '').slice(0, 2000), image: image || null,
         expiryDate: expiryDate ? new Date(expiryDate) : null,
         branchId: branchId || req.user.branchId || null,
         ...extraProductFields(req.body),
@@ -117,6 +124,14 @@ module.exports = function register(app) {
       auditLog(req, 'product_created', `${product.name}: price KES ${product.price}, cost KES ${product.buyingPrice}, stock ${product.stock}`);
       productCache.del('all_products');
       scheduleAlertSweep(); // a product added with 0 / low stock should alert immediately
+      const hasImage = Array.isArray(product.image) ? product.image.length > 0 : !!product.image;
+      if (!hasImage && !req.body.noPhotoSearch && !IS_TEST) {
+        findPhotoLater(product.name, product.barcode, product.category, async (found) => {
+          // not if staff added one, or renamed the item, in the meantime
+          const saved = await col.products.updateOne({ _id: result.insertedId, name: product.name, image: product.image }, { $set: { image: found } });
+          if (saved.modifiedCount) productCache.del('all_products');
+        });
+      }
       res.json({ success: true, productId: result.insertedId, message: 'Product added!' });
     } catch (e) { console.error('Failed to add product:', e); res.status(500).json({ error: 'Failed to add product' }); }
   });
