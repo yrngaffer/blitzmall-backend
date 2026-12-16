@@ -11,7 +11,7 @@ const { outstandingFor, applyDebtPayment, rowOutstanding } = require('../lib/cre
 const { moveWallet } = require('../lib/wallet');
 const { requestStkPush } = require('../lib/mpesa');
 const { sendPushToStaff } = require('../lib/notifications');
-const { mpesaPushLimiter } = require('../lib/limiters');
+const { mpesaPhoneLimiter, mpesaPushLimiter } = require('../lib/limiters');
 const { cleanPhone } = require('../lib/util');
 
 module.exports = function register(app) {
@@ -63,7 +63,7 @@ module.exports = function register(app) {
   // what I owe). The debt is only reduced once Safaricom confirms — see the
   // purpose:'debt' branch in lib/mpesa.js applyMpesaResult. The app polls
   // /api/mpesa/status/:checkoutRequestId like any other payment.
-  app.post('/api/customer/credit/pay-mpesa', mpesaPushLimiter, authenticateCustomer, async (req, res) => {
+  app.post('/api/customer/credit/pay-mpesa', authenticateCustomer, mpesaPushLimiter, mpesaPhoneLimiter, async (req, res) => {
     const phone = req.customerPhone;
     const requested = clampNonNeg(req.body && req.body.amount);
     if (!(requested > 0)) return res.status(400).json({ error: 'Enter an amount to pay' });

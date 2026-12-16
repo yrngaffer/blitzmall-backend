@@ -2,7 +2,7 @@
 // my account. The work lives in lib/privacy.js.
 const { authenticateCustomer, authenticate, authorize, auditLog } = require('../lib/auth');
 const { col } = require('../lib/db');
-const { authLimiter } = require('../lib/limiters');
+const { accountLimiter } = require('../lib/limiters');
 const { isValidPin, checkSecret, lockedMessage, triesLeftText } = require('../lib/customerAuth');
 const { exportCustomerData, deletionBlockers, deleteCustomerData, RETENTION_DAYS } = require('../lib/privacy');
 const { cleanPhone } = require('../lib/util');
@@ -10,7 +10,7 @@ const { requireReauth } = require('../lib/mfa');
 
 module.exports = function register(app) {
   // Everything the shop holds about the signed-in customer, as a JSON file.
-  app.get('/api/customer/my-data', authLimiter, authenticateCustomer, async (req, res) => {
+  app.get('/api/customer/my-data', authenticateCustomer, accountLimiter, async (req, res) => {
     try {
       const data = await exportCustomerData(req.customerPhone);
       res.set('Content-Disposition', `attachment; filename="blitzmall-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
@@ -27,7 +27,7 @@ module.exports = function register(app) {
 
   // Delete my account. Needs the PIN again (a borrowed, unlocked phone must not
   // be able to wipe someone's account) and nothing left to settle.
-  app.post('/api/customer/delete-account', authLimiter, authenticateCustomer, async (req, res) => {
+  app.post('/api/customer/delete-account', authenticateCustomer, accountLimiter, async (req, res) => {
     try {
       const phone = req.customerPhone;
       const pin = req.body && req.body.pin;

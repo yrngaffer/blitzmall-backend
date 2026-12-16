@@ -62,7 +62,7 @@ async function addProduct(fields) {
   created.products.push(r.insertedId);
   return { ...doc, _id: r.insertedId };
 }
-const SHARED_SETTINGS = ['job:pendingOrders', 'job:morningDigest', 'job:deals', 'deals:clearance', 'deals:count'];
+const SHARED_SETTINGS = ['job:pendingOrders', 'job:morningDigest', 'job:deals', 'deals:count'];
 let savedReportMarker = null;
 
 beforeAll(async () => {
@@ -205,19 +205,11 @@ describe('Deals (lib/deals.js)', () => {
     expect(await announceFlashSale(over, { now: T })).toBe(false);
   });
 
-  it('announces clearance once per product per day', async () => {
+  it('sends customers nothing about goods close to expiry', async () => {
     const expiry = new Date(Date.UTC(T.getFullYear(), T.getMonth(), T.getDate() + 2)); // stored like the HQ does (00:00Z)
     const p = await addProduct({ stock: 4, expiryDate: expiry });
-    const empty = await addProduct({ stock: 0, expiryDate: expiry });
-
-    const r = await scanDeals(T);
-    expect(r.clearance).toBeGreaterThan(0);
-    await scanDeals(at(30 * MIN));
-    await scanDeals(at(DAY)); // next day: already announced for this expiry date
-    const hits = await allFeed(p.name);
-    expect(hits.length).toBe(1);
-    expect(hits[0].title).toMatch(/clearance/i);
-    expect((await allFeed(empty.name)).length).toBe(0);
+    await scanDeals(T);
+    expect((await allFeed(p.name)).length).toBe(0);
   });
 
   it('does not re-announce a flash sale that was running before this version (already pushed by the old code)', async () => {

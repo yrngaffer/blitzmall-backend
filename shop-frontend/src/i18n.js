@@ -25,6 +25,8 @@ const SW = {
   '← Change phone number': '← Badilisha nambari ya simu', 'Owner login': 'Kuingia kwa mmiliki',
   'Everything you need. Lightning fast.': 'Kila unachohitaji. Kwa haraka.',
   'Choose an avatar': 'Chagua picha',
+  'Too many tries from this network. Please wait a few minutes, then try again.': 'Majaribio mengi mno kutoka mtandao huu. Tafadhali subiri dakika chache, kisha ujaribu tena.',
+  'Too many tries. Please wait a minute, then try the code again.': 'Majaribio mengi mno. Tafadhali subiri dakika moja, kisha ujaribu nambari hiyo tena.',
   'That PIN is too easy to guess. Avoid repeats like 0000, runs like 1234, or the end of your phone number.': 'PIN hiyo ni rahisi kukisia. Epuka kurudia kama 0000, mfululizo kama 1234, au mwisho wa nambari yako ya simu.',
   'This number already has points or money at the shop. To keep them safe, ask the shop to allow your sign-up, then try again.': 'Nambari hii tayari ina pointi au pesa dukani. Ili ziwe salama, omba duka likuruhusu kujisajili, kisha ujaribu tena.',
   "What is your mother's maiden name?": 'Jina la ukoo la mama yako kabla ya kuolewa ni lipi?', 'What was the name of your first school?': 'Shule yako ya kwanza iliitwaje?',

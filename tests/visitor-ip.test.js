@@ -33,10 +33,10 @@ const realLimiters = () => {
   finally { process.env.JEST_WORKER_ID = worker; }
   return limiters;
 };
-const appWith = (limiter) => {
+const appWith = (limiter, status = 200) => {
   const a = express();
   a.set('trust proxy', app.get('trust proxy'));
-  a.get('/', limiter, (req, res) => res.json({ ok: true }));
+  a.get('/', limiter, (req, res) => res.status(status).json({ ok: status === 200 }));
   return a;
 };
 const hit = (a, headers = {}) => request(a).get('/').set(headers);
@@ -68,7 +68,7 @@ describe('On the live host', () => {
   beforeEach(onRender);
 
   it.each(Object.keys(realLimiters()))('%s counts each visitor once, whichever machine carried them', async (name) => {
-    const a = appWith(realLimiters()[name]);
+    const a = appWith(realLimiters()[name], 401); // shopper sign-in only counts wrong tries
     const one = freshIp(), two = freshIp();
     const first = left(await hit(a, viaCloudflare(one)));
     expect(left(await hit(a, viaCloudflare(one)))).toBe(first - 1);

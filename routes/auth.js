@@ -11,14 +11,14 @@ const { authenticateCustomer, signCustomerToken } = require('../lib/auth');
 const { clearSignupApproval, createCustomerAccount, ensureReferralCode, shopValue } = require('../lib/customers');
 const { WEAK_PIN_ERROR, checkSecret, hashSecret, isValidPin, isWeakPin, lockedMessage, normalizeAnswer, triesLeftText } = require('../lib/customerAuth');
 const { col } = require('../lib/db');
-const { authLimiter } = require('../lib/limiters');
+const { phoneCheckLimiter, recoverLimiter, signInLimiter, signUpLimiter } = require('../lib/limiters');
 const { sendPushToPhone } = require('../lib/notifications');
 const { cleanPhone, isValidPhone } = require('../lib/util');
 
 module.exports = function register(app) {
   // Does this number already have an account / a PIN? Lets the app show the right
   // screen (enter your PIN vs create one). Returns no secrets.
-  app.post('/api/auth/check', authLimiter, async (req, res) => {
+  app.post('/api/auth/check', phoneCheckLimiter, async (req, res) => {
     try {
       const phone = cleanPhone(req.body.phone);
       if (!isValidPhone(phone)) return res.status(400).json({ error: 'Valid phone number required' });
@@ -40,7 +40,7 @@ module.exports = function register(app) {
   // and for an old OTP-era account setting a PIN for the first time. Refuses to
   // overwrite a PIN that already exists: an already-protected account can only be
   // changed by its signed-in owner or reset from the admin — never re-claimed here.
-  app.post('/api/auth/enroll', authLimiter, async (req, res) => {
+  app.post('/api/auth/enroll', signUpLimiter, async (req, res) => {
     const { phone, name, pin, securityQuestion, securityAnswer, referralCode } = req.body;
     try {
       const phoneClean = cleanPhone(phone);
@@ -105,7 +105,7 @@ module.exports = function register(app) {
 
   // Sign in with phone + PIN. A persistent per-account lockout (lib/customerAuth)
   // stops PIN guessing even across server restarts.
-  app.post('/api/auth/login', authLimiter, async (req, res) => {
+  app.post('/api/auth/login', signInLimiter, async (req, res) => {
     const { phone, pin } = req.body;
     try {
       const phoneClean = cleanPhone(phone);
@@ -124,7 +124,7 @@ module.exports = function register(app) {
   });
 
   // Forgot PIN — step 1: fetch the account's security question to answer.
-  app.post('/api/auth/recover', authLimiter, async (req, res) => {
+  app.post('/api/auth/recover', recoverLimiter, async (req, res) => {
     try {
       const phone = cleanPhone(req.body.phone);
       if (!isValidPhone(phone)) return res.status(400).json({ error: 'Valid phone number required' });
@@ -140,7 +140,7 @@ module.exports = function register(app) {
   // lockout; a successful reset bumps tokenVersion so any old/stolen session is
   // signed out, and alerts the customer's phones in case it wasn't them. The
   // account (wallet, points, orders) is untouched.
-  app.post('/api/auth/reset', authLimiter, async (req, res) => {
+  app.post('/api/auth/reset', recoverLimiter, async (req, res) => {
     const { phone, securityAnswer, newPin } = req.body;
     try {
       const phoneClean = cleanPhone(phone);

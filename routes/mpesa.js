@@ -1,9 +1,9 @@
 // M-Pesa STK push, Safaricom callbacks and payment status.
 const { ObjectId } = require('mongodb');
 const { sumMoney } = require('../lib/money');
-const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, customerFromRequest, requirePermission, staffFromRequest } = require('../lib/auth');
+const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, requirePermission, whoIsAsking } = require('../lib/auth');
 const { col } = require('../lib/db');
-const { mpesaPushLimiter, mpesaStatusLimiter } = require('../lib/limiters');
+const { claimCodeLimiter, mpesaPhoneLimiter, mpesaPushLimiter, mpesaStatusLimiter } = require('../lib/limiters');
 const { MPESA_C2B_SHORTCODE, c2bSecret, claimTillPayment, cleanMpesaCode, creditOrderPayment, finalizePosSale, mpesaCallbackSecret, recordTillPayment, registerC2bUrls, releaseTillPayment, requestStkPush, tillClaimProblem, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
 const { notifyPaymentConfirmed, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
 const { cleanPosItems, saleTotals } = require('../lib/orders');
@@ -16,13 +16,12 @@ module.exports = function register(app) {
   //    is recomputed from the cleaned basket.
   // The amount is ALWAYS set by the server — a client-supplied amount is ignored,
   // so nobody can mark an order "paid" with a KES 1 payment any more.
-  app.post('/api/mpesa/stk-push', mpesaPushLimiter, async (req, res) => {
+  app.post('/api/mpesa/stk-push', whoIsAsking, mpesaPushLimiter, mpesaPhoneLimiter, async (req, res) => {
     const { phone, orderId, saleDraft } = req.body;
+    const { staff, customerPhone } = req;
     try {
-      let staff = await staffFromRequest(req);
       // Riders only collect on orders assigned to them (and never ring up till sales).
       if (staff && staff.role === 'rider' && (saleDraft || !orderId)) return res.status(403).json({ success: false, error: 'Riders can only request payment for their deliveries' });
-      const customerPhone = staff ? null : await customerFromRequest(req);
       if (!staff && !customerPhone) return res.status(401).json({ success: false, ...CUSTOMER_AUTH_ERROR });
 
       let amount = 0;
@@ -86,7 +85,7 @@ module.exports = function register(app) {
   // paid out as cash or sent to anyone else. A ceiling on what it may hold keeps
   // it small change, not a bank account (CBK e-money rules).
   const WALLET_MAX = () => Math.max(TOPUP_MIN, parseFloat(process.env.WALLET_MAX_BALANCE) || 20000);
-  app.post('/api/wallet/topup', mpesaPushLimiter, authenticateCustomer, async (req, res) => {
+  app.post('/api/wallet/topup', authenticateCustomer, mpesaPushLimiter, mpesaPhoneLimiter, async (req, res) => {
     const amount = Math.round(parseFloat(req.body && req.body.amount));
     if (!(amount >= TOPUP_MIN && amount <= TOPUP_MAX)) {
       return res.status(400).json({ success: false, error: `Top up between KES ${TOPUP_MIN} and KES ${TOPUP_MAX.toLocaleString('en-KE')}` });
@@ -219,11 +218,10 @@ module.exports = function register(app) {
 
   // A customer (or staff) who paid the till by hand puts the M-Pesa code on an
   // order. The code must be one Safaricom reported and not yet used.
-  app.post('/api/mpesa/claim-code', mpesaStatusLimiter, async (req, res) => {
+  app.post('/api/mpesa/claim-code', whoIsAsking, claimCodeLimiter, async (req, res) => {
     const { orderId, code } = req.body || {};
+    const { staff, customerPhone } = req;
     try {
-      const staff = await staffFromRequest(req);
-      const customerPhone = staff ? null : await customerFromRequest(req);
       if (!staff && !customerPhone) return res.status(401).json({ success: false, ...CUSTOMER_AUTH_ERROR });
       if (!orderId || !ObjectId.isValid(orderId)) return res.status(400).json({ success: false, error: 'Invalid order' });
       const order = await col.orders.findOne({ _id: new ObjectId(orderId) });

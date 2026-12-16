@@ -1981,7 +1981,7 @@ function App() {
     try {
       const r = await custFetch(`${API_URL}/auth/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone }) });
       const d = await r.json().catch(() => ({}));
-      if (r.status === 429) { setAuthError(d.error || 'Too many attempts. Please wait a moment.'); return; }
+      if (r.status === 429) { setAuthError(t(d.error || 'Too many attempts. Please wait a moment.')); return; }
       setAuthPin(''); setAuthPin2('');
       if (d.hasPin) { setAuthStep('login'); }
       else if (d.hasRecovery) { await startRecovery(); } // existing account with no PIN (e.g. after a reset) → recover with the security question
@@ -2001,7 +2001,7 @@ function App() {
       const d = await r.json().catch(() => ({}));
       if (d.success && d.token) { await completeSignIn(d, d.name || knownName || name, authPin); }
       else if (d.needsEnroll) { setAuthStep('enroll'); setAuthPin(''); setAuthError(''); }
-      else { setAuthError(d.error || 'Wrong PIN.'); setAuthPin(''); }
+      else { setAuthError(t(d.error || 'Wrong PIN.')); setAuthPin(''); }
     } catch (err) { console.error(err); setAuthError('Network error. Please try again.'); }
     finally { setAuthBusy(false); }
   };
@@ -2024,7 +2024,7 @@ function App() {
       else if (d.hasPin) { setAuthStep('login'); setAuthPin(''); setAuthError('This number already has a PIN — enter it to sign in.'); }
       else if (d.needsRecovery) { await startRecovery(); }
       else if (d.needsOwner) { setAuthError(t(d.error || 'This number already has an account — please contact the shop to restore access.')); }
-      else { setAuthError(d.error || 'Could not create your PIN.'); }
+      else { setAuthError(t(d.error || 'Could not create your PIN.')); }
     } catch (err) { console.error(err); setAuthError('Network error. Please try again.'); }
     finally { setAuthBusy(false); }
   };
@@ -2040,7 +2040,7 @@ function App() {
       setRecoverQuestion(d.securityQuestion); setSecurityAnswer(''); setAuthPin(''); setAuthPin2(''); setAuthStep('reset');
       return true;
     }
-    setAuthError(d.error || 'No recovery is set for this number. Please contact the shop.');
+    setAuthError(t(d.error || 'No recovery is set for this number. Please contact the shop.'));
     return false;
   };
   const handleForgotStart = async () => {
@@ -2064,7 +2064,7 @@ function App() {
       const r = await custFetch(`${API_URL}/auth/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, securityAnswer, newPin: authPin }) });
       const d = await r.json().catch(() => ({}));
       if (d.success && d.token) { await completeSignIn(d, d.name || knownName || name, authPin); }
-      else { setAuthError(d.error || 'Reset failed. Please try again.'); }
+      else { setAuthError(t(d.error || 'Reset failed. Please try again.')); }
     } catch (err) { console.error(err); setAuthError('Network error. Please try again.'); }
     finally { setAuthBusy(false); }
   };

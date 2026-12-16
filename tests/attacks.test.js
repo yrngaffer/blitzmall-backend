@@ -241,14 +241,28 @@ describe('M-Pesa can no longer be faked', () => {
 });
 
 describe('Checkout charges what the shop shows', () => {
-  it('flash-sale / expiry prices are what the order is billed at', async () => {
+  it('flash-sale prices are what the order is billed at', async () => {
     const phone = freshPhone();
-    const inThreeDays = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
-    const pid = await createProduct({ name: 'ATK-Yoghurt', price: 200, buyingPrice: 60, expiryDate: inThreeDays });
+    const pid = await createProduct({ name: 'ATK-Yoghurt', price: 200, buyingPrice: 60 });
+    const sale = await request(app).post(`/api/admin/products/${pid}/flash-sale`).set(owner())
+      .send({ flashSale: true, flashSaleDiscount: 25, durationHours: 3 });
+    expect(sale.body.success).toBe(true);
     const shown = (await request(app).get('/api/products')).body.find(p => String(p._id) === String(pid));
-    expect(shown.price).toBe(100); // 50% expiry discount on display…
+    expect(shown.price).toBe(150); // 25% off on display
     const placed = await placeOrder(phone, [{ _id: pid, quantity: 2, price: 1 }]);
-    expect(placed.body.totalPrice).toBe(200); // …and at checkout (2 × 100), never the tampered 1
+    expect(placed.body.totalPrice).toBe(300); // and at checkout (2 × 150), never the tampered 1
+  });
+
+  it('goods close to expiry keep their normal price', async () => {
+    for (const days of [0, 1, 3, 7]) {
+      const expiryDate = new Date(Date.now() + days * 24 * 3600 * 1000 + 60 * 1000).toISOString();
+      const pid = await createProduct({ name: 'ATK-Milk-' + days, price: 200, buyingPrice: 60, expiryDate });
+      const shown = (await request(app).get('/api/products')).body.find(p => String(p._id) === String(pid));
+      expect(shown.price).toBe(200);
+      expect(shown.isFlashSale).toBe(false);
+      const placed = await placeOrder(freshPhone(), [{ _id: pid, quantity: 2 }]);
+      expect(placed.body.totalPrice).toBe(400);
+    }
   });
 
   it('stores the cost price on each line so online-order profit is real', async () => {
