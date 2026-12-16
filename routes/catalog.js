@@ -90,6 +90,8 @@ module.exports = function register(app) {
     const name = String(req.body.name || '').trim();
     const barcode = String(req.body.barcode || '').trim();
     const category = String(req.body.category || '').trim();
+    // Only the PC searches. Phones upload a photo instead.
+    if (isMobileUA(req.headers['user-agent'])) return res.status(403).json({ error: 'Photo search works on the PC only. Please upload a photo.', images: [], results: [] });
     if (!name && !barcode) return res.status(400).json({ error: 'Product name or barcode required', images: [], results: [] });
 
     try {
@@ -100,7 +102,7 @@ module.exports = function register(app) {
       res.json({ images, results });
     } catch (e) {
       console.error('Image search failed:', e.message);
-      res.json({ images: [], results: [] });
+      res.status(502).json({ error: 'The photo sites did not answer. Please try again in a moment.', images: [], results: [] });
     }
   });
 
@@ -125,7 +127,7 @@ module.exports = function register(app) {
       productCache.del('all_products');
       scheduleAlertSweep(); // a product added with 0 / low stock should alert immediately
       const hasImage = Array.isArray(product.image) ? product.image.length > 0 : !!product.image;
-      if (!hasImage && !req.body.noPhotoSearch && !IS_TEST) {
+      if (!hasImage && !req.body.noPhotoSearch && !IS_TEST && !isMobileUA(req.headers['user-agent'])) {
         findPhotoLater(product.name, product.barcode, product.category, async (found) => {
           // not if staff added one, or renamed the item, in the meantime
           const saved = await col.products.updateOne({ _id: result.insertedId, name: product.name, image: product.image }, { $set: { image: found } });

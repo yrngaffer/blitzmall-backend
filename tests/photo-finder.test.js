@@ -1,6 +1,7 @@
 // Product photo finder: does a photo found online really show the typed item?
-const { compareSize, judge, parseProduct, readSizes, shopSpelling, wordScore } = require('../lib/photoMatch');
+const { compareSize, completeName, judge, parseProduct, readSizes, shopSpelling, wordScore } = require('../lib/photoMatch');
 const { cleanUrl, findProductPhotos, imageSize, isPublicUrl, rankFound } = require('../lib/photoFinder');
+const { foodplusByBarcode, isRealBarcode, readCarrefour, readEmart, readFoodplus, readShopify, readWoo } = require('../lib/kenyanShops');
 
 const check = (name, category, title, page = '', url = 'https://cdn.example.com/1.jpg') => judge(parseProduct(name, category), { title, page, url, rank: 0 });
 const matchOf = (...args) => (check(...args) || { match: null }).match;
@@ -56,6 +57,42 @@ describe('judging a photo', () => {
     expect(matchOf('Coke 500ml', 'Drinks', 'Coca Cola Zero Soda 500ml', 'https://www.carrefour.ke/p/1')).toBe('likely');
   });
 
+  it('keeps juices, energy drinks and unnamed flavours apart', () => {
+    const page = 'https://foodplus.co.ke/item.html';
+    expect(matchOf('Afya juice 300ml', 'Drinks', 'AFIA 300ML ENERGY DRINK CLASSIC', page)).toBe('likely');
+    expect(matchOf('Quencher 2 litres', 'Drinks', 'Excel Quencher Cordial Mangocolada Drink 2L', page)).toBe('likely');
+    expect(matchOf('Fanta Blackcurrent 500ml', 'Drinks', 'FANTA BLACKCURRANT PET 500ML', page)).toBe('exact');
+  });
+
+  it('tells the goods of one brand apart', () => {
+    const page = 'https://foodplus.co.ke/item.html';
+    expect(matchOf('Royco cubes', 'Spices', 'Royco Black Pepper Ground Spice 50g', page)).toBe('likely');
+    expect(matchOf('Movit hair food 150g', 'Hair', 'MOVIT STYLING HAIR GEL 150G', page)).toBe('likely');
+    expect(matchOf('Movit hair food 150g', 'Hair', 'MOVIT HAIR FOOD 150G', page)).toBe('exact');
+    expect(matchOf('Nan 1 400g', 'Baby', 'Nan Optipro 3 Growing Up Milk 400g, 1-3 Years', page)).toBe('likely');
+    expect(matchOf('Nan 1 400g', 'Baby', 'NESTLE 400G NAN 1 OPTIPRO INFANT FORMULA', page)).toBe('exact');
+    expect(matchOf('Toilex tissue', 'Tissue', 'Elegance Toilet Tissue Wipes', page)).toBe(null);
+    expect(matchOf('Daawat rice 1kg', 'Rice', 'DAAWAT 1KG BROWN RICE', page)).toBe('likely');
+    expect(matchOf('Jogoo maize flour 2kg', 'Flour', 'JOGOO 2KG MAIZE MEAL', page)).toBe('exact');
+  });
+
+  it('reads diaper and pad sizes', () => {
+    const page = 'https://greenspoon.co.ke/product/x/';
+    expect(matchOf('Softcare diapers medium', 'Diapers', 'Softcare Premium Diapers - Medium | 63 Pieces', page)).toBe('exact');
+    expect(matchOf('Softcare diapers medium', 'Diapers', 'Softcare Low Count Diapers - XL | 7 Pieces', page)).toBe('likely');
+    expect(matchOf('Huggies dry comfort size 3', 'Diapers', 'Huggies Dry Comfort Diapers Size 4, 56 Count', page)).toBe('likely');
+    expect(matchOf('Always ultra pads 8s', 'Pads', 'Always Ultra Thin Long Pads 8pcs', page)).toBe('exact');
+  });
+
+  it('keeps packs of several away from a single one', () => {
+    const page = 'https://foodplus.co.ke/item.html';
+    expect(matchOf('Dettol soap 90g', 'Soap', 'DETTOL 90G 3S ORIGINAL SOAP', page)).toBe('likely');
+    expect(matchOf('Sunlight powder 1kg', 'Detergent', 'SUNLIGHT 1KG+400G POWDER', page)).toBe('likely');
+    expect(matchOf('TCB relaxer', 'Hair', 'TCB Relaxer 425g + TCB Hair Food 250ml', page)).toBe('likely');
+    expect(matchOf('Colgate toothbrush', 'Toothbrush', 'COLGATE ZIGZAG 6 PACK TOOTHBRUSH', page)).toBe('likely');
+    expect(matchOf('Toilex tissue', 'Tissue', 'Toilex White Toilet Rolls 10 Pack', page)).toBe('exact');
+  });
+
   it('puts the plain product above a special version of it', () => {
     const page = 'https://www.carrefour.ke/p/1';
     const plain = check('Weetabix 450g', '', 'Buy Weetabix Cereal 450g Online | Carrefour Kenya', page);
@@ -83,10 +120,92 @@ describe('ranking', () => {
     expect(ranked.map(r => r.match)).toEqual(['exact', 'size']);
   });
 
-  it('ignores a barcode that belongs to another product', () => {
+  it('puts shop photos above news stories about the brand', () => {
+    const ranked = rankFound(parseProduct('Steam 300ml', 'Drinks'), '', [
+      shop(1, 'STEAM Energy Drink Campaign Rewards Kenyan Shoppers', 'https://news.co.ke/steam-campaign'),
+      shop(2, 'STEAM 400ML ENERGY DRINK', 'https://foodplus.co.ke/steam-400ml.html'),
+      shop(3, 'STEAM 300ML ENERGY DRINK', 'https://foodplus.co.ke/steam-300ml.html')
+    ]);
+    expect(ranked.map(r => r.url.slice(-5))).toEqual(['3.jpg', '2.jpg', '1.jpg']);
+  });
+
+  it('never picks a photo whose barcode belongs to another product', () => {
     const photo = { url: 'https://images.openfoodfacts.org/x/front_en.3.400.jpg', title: 'Coca-Cola 500ml', page: '', rank: 0, barcode: true };
     expect(rankFound(parseProduct('Coke 500ml', 'Drinks'), '5449000054227', [photo])[0].match).toBe('exact');
-    expect(rankFound(parseProduct('Kimbo 500g', 'Cooking fat'), '5449000054227', [photo])).toEqual([]);
+    expect(rankFound(parseProduct('Kimbo 500g', 'Cooking fat'), '5449000054227', [photo]).map(r => r.match)).toEqual(['likely']);
+    const kimbo = shop(1, 'Kimbo Cooking Fat 500g', 'https://www.carrefour.ke/p/1');
+    expect(rankFound(parseProduct('Kimbo 500g', 'Cooking fat'), '5449000054227', [photo, kimbo]).map(r => r.title)).toEqual(['Kimbo Cooking Fat 500g']);
+  });
+});
+
+describe('Kenyan shops', () => {
+  const tile = (page, src, alt) => `<a href="https://foodplus.co.ke/${page}" class="product photo product-item-photo" tabindex="-1"><span><img class="product-image-photo" src="https://foodplus.co.ke/media/catalog/product/cache/83b7827b/${src}" width="200" alt="${alt}"/></span></a>`;
+
+  it('reads Foodplus results and spots the photo named after the barcode', () => {
+    const html = tile('kimbo-2kg-fat.html', '6/1/6161107774073.png', 'KIMBO&#x20;2KG&#x20;FAT&#x0D;&#x0A;') + tile('kimbo-4kg-fat.html', 'c/i/catalogue_4.jpg', 'Front');
+    const found = readFoodplus(html, '6161107774073');
+    expect(found[0]).toMatchObject({ url: 'https://foodplus.co.ke/media/catalog/product/6/1/6161107774073.png', title: 'KIMBO 2KG FAT', barcode: true });
+    expect(found[1]).toMatchObject({ title: 'kimbo 4kg fat', barcode: false });
+  });
+
+  it('reads Carrefour results', () => {
+    const item = '{"imageUrl":"https://cdn.mafrservices.com/a/34083_main.jpg?im=Resize=(300,300)","productName":"Bidco Kimbo Fat 500g","productUrl":"/mafken/en/fat/kimbo-500g/p/34083"}';
+    const found = readCarrefour(`<script>push("${item.replace(/"/g, '\\"')}")</script>`);
+    expect(found).toEqual([{ url: 'https://cdn.mafrservices.com/a/34083_main.jpg?im=Resize=(300,300)', title: 'Bidco Kimbo Fat 500g', page: 'https://www.carrefour.ke/mafken/en/fat/kimbo-500g/p/34083', rank: 0 }]);
+  });
+
+  it('reads E-Mart, WooCommerce and Shopify results', () => {
+    const emart = '<div class="product-item-container"><img data-src="https://e-mart.co.ke/image/cache/catalog/baby/huggies-200x200.png" src="x"/><h4><a href="http://e-mart.co.ke/huggies-size3?search=huggies">Huggies Dry Comfort, Size 3</a></h4></div>';
+    expect(readEmart(emart)).toEqual([{ url: 'https://e-mart.co.ke/image/catalog/baby/huggies.png', title: 'Huggies Dry Comfort, Size 3', page: 'https://e-mart.co.ke/huggies-size3', rank: 0 }]);
+    const woo = [{ name: 'No photo', images: [] }, { name: 'Royco Mix &#8211; 500g', permalink: 'https://greenspoon.co.ke/product/royco/', images: [{ src: 'https://greenspoon.co.ke/r.jpg' }] }];
+    expect(readWoo(JSON.stringify(woo))).toEqual([{ url: 'https://greenspoon.co.ke/r.jpg', title: 'Royco Mix \u2013 500g', page: 'https://greenspoon.co.ke/product/royco/', rank: 0 }]);
+    const shopify = { resources: { results: { products: [{ title: 'Nivea Soft 75ml', url: '/products/nivea-soft?_pos=1', image: 'https://cdn.shopify.com/n.jpg' }] } } };
+    expect(readShopify(JSON.stringify(shopify), 'https://portalpharmacy.ke')).toEqual([{ url: 'https://cdn.shopify.com/n.jpg', title: 'Nivea Soft 75ml', page: 'https://portalpharmacy.ke/products/nivea-soft', rank: 0 }]);
+  });
+
+  it('takes the flavour and size from the barcode when the name leaves them out', () => {
+    expect(completeName('Quencher 2 litres', 'Excel Quencher Pineapple Drink 2L')).toBe('Quencher 2 litres pineapple');
+    expect(completeName('Afya juice', 'Afia Mango Fruit Drink 500Ml')).toBe('Afya juice mango 500ml');
+    expect(completeName('Fanta orange 500ml', 'Fanta Blackcurrant 500ml')).toBe('Fanta orange 500ml');
+    expect(completeName('Kimbo 500g', 'Minute Maid Apple 400ml')).toBe('Kimbo 500g');
+    expect(completeName('', 'Kimbo Cooking Fat 500g')).toBe('Kimbo Cooking Fat 500g');
+  });
+
+  it('never picks the barcode photo when the typed flavour is another one', () => {
+    const found = [{ url: 'https://cdn.mafrservices.com/a/1_main.jpg', title: 'Fanta Blackcurrant 500ml', page: 'https://www.carrefour.ke/p/1', rank: 0, barcode: true }];
+    expect(rankFound(parseProduct('Fanta orange 500ml', 'Drinks'), '40822938', found)[0].match).toBe('likely');
+  });
+
+  it('puts the photo with the right barcode first', () => {
+    const photo = { url: 'https://foodplus.co.ke/media/catalog/product/5/4/5449000188342.jpg', title: '', page: 'https://foodplus.co.ke/', rank: 0, barcode: true };
+    const other = { url: 'https://cdn.mafrservices.com/a/2_main.jpg', title: 'Minute Maid Mango 400ml', page: 'https://www.carrefour.ke/p/2', rank: 0 };
+    const ranked = rankFound(parseProduct('Minute maid 400ml', 'Drinks'), '5449000188342', [other, photo]);
+    expect(ranked.map(r => r.match)).toEqual(['exact', 'likely']);
+    expect(ranked[0].url).toBe(photo.url);
+  });
+
+  it('only offers a barcode photo to check when the shop says it is something else', () => {
+    const url = 'https://foodplus.co.ke/media/catalog/product/5/4/5449000188342.jpg';
+    const found = [
+      { url, title: '', page: 'https://foodplus.co.ke/', rank: 0, barcode: true },
+      { url, title: 'MINUTE MAID 400ML APPLE JUICE', page: 'https://foodplus.co.ke/a.html', rank: 0, barcode: true }
+    ];
+    expect(rankFound(parseProduct('Kimbo 500g', 'Cooking fat'), '5449000188342', found).map(r => r.match)).toEqual(['likely']);
+  });
+
+  it('never asks for a mistyped barcode, and ignores the no photo picture', async () => {
+    expect(isRealBarcode('6161107774059')).toBe(true);
+    expect(isRealBarcode('6161107774058')).toBe(false);
+    const realFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, headers: new Map([['content-type', 'image/png']]) });
+    try {
+      expect(await foodplusByBarcode('6161107774058')).toEqual([]);
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(await foodplusByBarcode('6161107774059')).toEqual([]);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 });
 
@@ -111,12 +230,12 @@ describe('opening photos', () => {
     expect(cleanUrl('https://cdn.mafrservices.com/a/1_main.jpg?im=Resize=480?im=Resize=(60,60)')).toBe('https://cdn.mafrservices.com/a/1_main.jpg?im=Resize=800');
   });
 
-  it('gives an empty list when every source is down', async () => {
+  it('says so when every source is down, instead of nothing found', async () => {
     const realFetch = global.fetch;
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
     try {
-      expect(await findProductPhotos('Kimbo 500g', '', 'Cooking fat')).toEqual([]);
+      await expect(findProductPhotos('Kimbo 500g', '', 'Cooking fat')).rejects.toThrow('no search site answered');
     } finally {
       global.fetch = realFetch;
       warn.mockRestore();

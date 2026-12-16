@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('blitzDesktop', {
   setOpenAtLogin: (on) => ipcRenderer.invoke('app:setOpenAtLogin', !!on),
   getCloseToTray: () => ipcRenderer.invoke('app:getCloseToTray'),
   setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', !!on),
+  // Add stock: product photos for { name, barcode, category }, best first.
+  findPhotos: (query) => ipcRenderer.invoke('photos:find', query),
   // Toast clicked → callback({ tab }) ('orders' | 'inventory' | 'deliveries').
   // Returns an unsubscribe function.
   onNotificationClick: (callback) => {

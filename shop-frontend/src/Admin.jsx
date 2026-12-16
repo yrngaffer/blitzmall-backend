@@ -82,11 +82,21 @@ const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString(
 const stars = (n) => '★'.repeat(Math.max(0,n)) + '☆'.repeat(Math.max(0,5-n));
 const fmt = (d) => d ? new Date(d).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' }) : '';
 
-const searchPhotos = (query) => fetch(`${API_URL}/products/search-images`, {
-  method: 'POST',
-  headers: authHeaders(),
-  body: JSON.stringify(query)
-});
+// The PC app searches from the PC itself, which shops answer better than a
+// server. The server is there for browsers, and for when that finds nothing.
+const searchPhotos = async (query) => {
+  if (window.blitzDesktop && window.blitzDesktop.findPhotos) {
+    const results = await window.blitzDesktop.findPhotos(query).catch(() => []);
+    if (results.length) return { results };
+  }
+  const r = await fetch(`${API_URL}/products/search-images`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(query)
+  });
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? data : { error: data.error || 'Could not search for photos right now.' };
+};
 
 const AddStockForm = React.memo(({ initialForm, editingId, categories, setShowCategoriesModal, onSubmit, onNext, suppliers }) => {
   const [form, setForm] = React.useState(initialForm || BLANK);

@@ -85,7 +85,16 @@
       "build/**/*",
       "main.js",
       "preload.js",
-      "package.json"
+      "package.json",
+      {
+        "from": "../lib",
+        "to": "photo-finder",
+        "filter": [
+          "photoFinder.js",
+          "photoMatch.js",
+          "kenyanShops.js"
+        ]
+      }
     ],
     "directories": {
       "output": "dist"

@@ -344,6 +344,13 @@ describe('Reports and housekeeping', () => {
     expect((await request(app).post('/api/products/search-images').send({ name: 'milk' })).statusCode).toBe(401);
   });
 
+  it('phones cannot run the photo finder', async () => {
+    const phone = 'Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36';
+    const r = await request(app).post('/api/products/search-images').set(owner()).set('User-Agent', phone).send({ name: 'Kimbo 500g' });
+    expect(r.statusCode).toBe(403);
+    expect(r.body.error).toMatch(/PC only/);
+  });
+
   it('/api/health reports the live version', async () => {
     const r = await request(app).get('/api/health');
     expect(r.body.ok).toBe(true);

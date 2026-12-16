@@ -2,14 +2,16 @@
 // server finds online for this name, category and barcode.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-// The finder is a back-office tool, so it is only on the PC app and desktop
-// browsers. On the phone staff just upload.
-const isPcApp = (() => {
+// The finder only works on a PC: the PC app and desktop browsers. Phones and
+// tablets never search, so it can't slow them down. There, staff just upload.
+const isPc = (() => {
   try {
     const ua = (navigator.userAgent || '').toLowerCase();
     const isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
     const isPhone = /android|iphone|ipad|ipod|mobile/.test(ua);
-    return /electron/.test(ua) || (!isNative && !isPhone);
+    // a phone showing the "desktop site" still has only a finger to point with
+    const touchOnly = !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    return /electron/.test(ua) || (!isNative && !isPhone && !touchOnly);
   } catch (e) {
     return false;
   }
@@ -62,16 +64,15 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
     const mine = turn.current;
     setSearching(true);
     try {
-      const r = await search(query);
-      const data = await r.json().catch(() => ({}));
+      const data = await search(query);
       if (mine !== turn.current) return;
-      if (!r.ok) {
-        setNote(data.error || 'Could not search for photos right now.');
+      if (data.error) {
+        setNote(data.error);
         return;
       }
       const found = Array.isArray(data.results) ? data.results : [];
       setResults(found);
-      if (!found.length) setNote('No matching photo found. Add the brand and size to the name, or upload one.');
+      if (!found.length) setNote('No matching photo found. Scan the barcode, add the brand and size to the name, or upload one.');
     } catch (e) {
       if (mine === turn.current) setNote('Could not search for photos right now. Please upload one.');
     } finally {
@@ -84,7 +85,7 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   // Search by itself once typing stops. Never for an item that already has a
   // photo staff chose, so opening one to edit can't swap its picture.
   useEffect(() => {
-    if (!isPcApp || key === startKey) return undefined;
+    if (!isPc || key === startKey) return undefined;
     const current = pickedRef.current;
     const onlyAuto = current.length === 1 && current[0] === autoPick.current;
     if (current.length && !onlyAuto) return undefined;
@@ -140,10 +141,10 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   return (
     <div className="blitz-admin-full photo-finder">
       <div className="photo-finder-title">
-        Product photos <span>{isPcApp ? 'Type the brand, flavour and size for the best match' : 'Upload a photo'}</span>
+        Product photos <span>{isPc ? 'Scan the barcode, or type the brand, flavour and size' : 'Upload a photo'}</span>
       </div>
       <div className="photo-finder-buttons">
-        {isPcApp && (
+        {isPc && (
           <button type="button" className="blitz-admin-btn small" onClick={findPhotos} disabled={searching || (!name.trim() && !barcode.trim())}>
             {searching ? 'Searching…' : '🔍 Find photos online'}
           </button>

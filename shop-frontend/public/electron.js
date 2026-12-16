@@ -614,6 +614,21 @@ app.whenReady().then(() => {
     return !!prefs.closeToTray;
   });
 
+  // ===== Product photo finder (Add stock) =====
+  // Searches from this PC. Shops and search sites often turn servers away, but
+  // answer a normal shop connection. If anything fails the app asks the server.
+  const finderDir = [path.join(APP_ROOT, 'photo-finder'), path.join(APP_ROOT, '..', 'lib')]
+    .find(dir => fs.existsSync(path.join(dir, 'photoFinder.js')));
+  ipcMain.handle('photos:find', async (_evt, query) => {
+    try {
+      const { name, barcode, category } = query || {};
+      return await require(path.join(finderDir, 'photoFinder.js')).findProductPhotos(name, barcode, category);
+    } catch (e) {
+      console.warn('Photo search on this PC failed:', e.message);
+      return [];
+    }
+  });
+
   // ===== System tray =====
   function refreshTrayMenu() {
     if (!tray) return;

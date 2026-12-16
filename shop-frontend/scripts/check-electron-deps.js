@@ -20,7 +20,13 @@ const problems = [];
 const files = (pkg.build && pkg.build.files) || [];
 if (files.some(f => /^!node_modules/.test(f))) problems.push('build.files excludes node_modules — runtime dependencies would not be packed');
 
-for (const entry of ['main.js', 'preload.js', 'public/electron.js']) {
+// The photo finder is shared with the server and packed from ../lib.
+const finder = files.find(f => f && f.to === 'photo-finder');
+const finderFiles = finder ? finder.filter.map(f => `${finder.from}/${f}`) : [];
+if (!finderFiles.length) problems.push('build.files does not pack the photo finder');
+for (const f of finderFiles) if (!fs.existsSync(path.join(root, f))) problems.push(`${f} is missing`);
+
+for (const entry of ['main.js', 'preload.js', 'public/electron.js', ...finderFiles]) {
   const file = path.join(root, entry);
   if (!fs.existsSync(file)) continue;
   const src = fs.readFileSync(file, 'utf8');
