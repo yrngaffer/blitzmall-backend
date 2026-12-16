@@ -614,6 +614,11 @@ app.whenReady().then(() => {
     return !!prefs.closeToTray;
   });
 
+  ipcMain.handle('notif:status', () => popupStatus());
+  ipcMain.handle('notif:openSettings', async () => {
+    try { await shell.openExternal('ms-settings:notifications'); return true; } catch (e) { return false; }
+  });
+
   // ===== Product photo finder (Add stock) =====
   // Searches from this PC. Shops and search sites often turn servers away, but
   // answer a normal shop connection. If anything fails the app asks the server.
@@ -750,6 +755,36 @@ function openFromToast(tab) {
   };
   if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
   else send();
+}
+
+// Windows can have pop-ups switched off for every app, or just for BlitzMall
+// (Settings > System > Notifications). Electron shows them anyway and never
+// hears they were dropped, so read both switches from the registry.
+const WIN_SETTINGS_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion';
+
+function readRegNumber(key, name) {
+  return new Promise(resolve => {
+    const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
+    require('child_process').execFile(reg, ['query', key, '/v', name], { windowsHide: true, timeout: 5000 }, (err, out) => {
+      const m = err ? null : /REG_DWORD\s+0x([0-9a-f]+)/i.exec(String(out));
+      resolve(m ? parseInt(m[1], 16) : null); // null: never set, which means on
+    });
+  });
+}
+
+// 'on', 'off' (every app) or 'app-off' (only BlitzMall).
+async function popupStatus() {
+  if (process.platform !== 'win32') return 'on';
+  if (await readRegNumber(`${WIN_SETTINGS_KEY}\\PushNotifications`, 'ToastEnabled') === 0) return 'off';
+  // Same thing set by a company or "debloat" policy.
+  for (const hive of ['HKCU', 'HKLM']) {
+    const policy = `${hive}\\Software\\Policies\\Microsoft\\Windows\\CurrentVersion\\PushNotifications`;
+    if (await readRegNumber(policy, 'NoToastApplicationNotification') === 1) return 'off';
+  }
+  // BlitzMall's own switch, or its "Show notification banners" tick box.
+  const own = `${WIN_SETTINGS_KEY}\\Notifications\\Settings\\com.blitzmall.app`;
+  if (await readRegNumber(own, 'Enabled') === 0 || await readRegNumber(own, 'ShowBanner') === 0) return 'app-off';
+  return 'on';
 }
 
 function showNativeToast(title, body, { silent = false, tab = null } = {}) {

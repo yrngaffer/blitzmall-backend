@@ -306,7 +306,7 @@ input, textarea, select {
 
 /* PRINT RECEIPT */
 @media print {
-  .blitz-admin-header, .blitz-admin-tabs, .blitz-hq-notice, .pos-left, .pos-recent, .pos-pay, .pos-cash, .pos-total-box, .pos-phone-input, .pos-complete, .blitz-admin-btn, .receipt-actions { display:none !important; }
+  .blitz-admin-header, .blitz-admin-tabs, .blitz-hq-notice, .hq-server-down, .pos-left, .pos-recent, .pos-pay, .pos-cash, .pos-total-box, .pos-phone-input, .pos-complete, .blitz-admin-btn, .receipt-actions { display:none !important; }
   .pos-wrap { grid-template-columns:1fr; }
   .receipt-box { border:1px solid #ccc; color:#000; background:#fff; }
   .receipt-header h3, .receipt-header p, .receipt-header small { color:#000; }

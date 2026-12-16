@@ -17,7 +17,7 @@ export default function AdminSettings({ ctx }) {
   const {
     API_URL, user, branchName, authGet, authPost, askReauth, logout, onTokenRefreshed, onUserChanged, onExit,
     muted, setMuted, showBanner, setShowBanner, perfMode, setPerfMode,
-    pushStatus, sendStaffTestPush, staffPushRegistered, staffPushReason, retryStaffPush, unregisterStaffPush, appLock
+    pushStatus, sendStaffTestPush, pcPopups, openPcPopupSettings, staffPushRegistered, staffPushReason, retryStaffPush, unregisterStaffPush, appLock
   } = ctx;
 
   // ----- account & security -----
@@ -193,10 +193,21 @@ export default function AdminSettings({ ctx }) {
     if (!opened) setPushMsg("Open your phone's Settings → Apps → BlitzMall to change this.");
   };
 
+  // On the PC, Windows decides; the page itself is always told "granted".
+  const pcBlocked = onPc && (pcPopups === 'off' || pcPopups === 'app-off');
+  let popupSub = 'Not enabled yet';
+  if (pcBlocked) popupSub = pcPopups === 'off' ? "Off in Windows for every app, so alerts can't pop up" : "Off in Windows for BlitzMall, so alerts can't pop up";
+  else if (osPermission === 'granted') popupSub = 'Allowed on this computer';
+  else if (osPermission === 'denied') popupSub = 'Blocked — allow notifications in Windows/browser settings';
+  let popupFix = null;
+  if (pcBlocked) popupFix = <PillButton onClick={openPcPopupSettings}>Turn on</PillButton>;
+  else if (osPermission === 'default') popupFix = <PillButton onClick={askOsPermission}>Allow</PillButton>;
+
   const pushBlocked = !onPc && (staffPushReason === 'denied' || !!(phoneAlerts && phoneAlerts.available && phoneAlerts.notificationsEnabled === false));
   const fcmInfo = srvPush || pushStatus;
   let pushSub;
-  if (onPc) pushSub = 'This PC shows shop alerts as Windows notifications while BlitzMall runs — it stays in the tray when the window is closed';
+  if (pcBlocked) pushSub = 'Not showing. Windows is blocking pop-ups on this PC';
+  else if (onPc) pushSub = 'This PC shows shop alerts as Windows notifications while BlitzMall runs — it stays in the tray when the window is closed';
   else if (pushBlocked) pushSub = isNative() ? 'Blocked — allow notifications for BlitzMall in phone settings' : 'Blocked — allow notifications for this site in your browser settings';
   else if (staffPushReason === 'ok' && staffPushRegistered) {
     pushSub = fcmInfo && fcmInfo.serverFcmConfigured === false
@@ -395,10 +406,9 @@ export default function AdminSettings({ ctx }) {
         <SettingsRow icon="📢" tone="orange" label="Stock alert banner" sub="Out-of-stock, low-stock and expiry strip under the header"
           right={<Toggle checked={showBanner} label="Stock alert banner" onChange={setShowBanner} />} />
         {osPermission !== 'unsupported' && !isNative() && (
-          <SettingsRow icon="🖥️" tone="blue" label="Desktop pop-ups" sub={osPermission === 'granted' ? 'Allowed on this computer' : osPermission === 'denied' ? 'Blocked — allow notifications in Windows/browser settings' : 'Not enabled yet'}
-            right={osPermission === 'default' ? <PillButton onClick={askOsPermission}>Allow</PillButton> : null} />
+          <SettingsRow icon="🖥️" tone={pcBlocked ? 'red' : 'blue'} label="Desktop pop-ups" sub={popupSub} right={popupFix} />
         )}
-        <SettingsRow icon="📲" tone={pushBlocked || staffPushReason === 'error' ? 'red' : 'green'} label={onPc ? 'Alerts on this PC' : 'Push on this device'} sub={pushSub}
+        <SettingsRow icon="📲" tone={pcBlocked || pushBlocked || staffPushReason === 'error' ? 'red' : 'green'} label={onPc ? 'Alerts on this PC' : 'Push on this device'} sub={pushSub}
           right={<span style={{ display: 'flex', gap: 8 }}>
             {pushFix}
             <PillButton kind="ghost" onClick={runPushTest} disabled={testBusy}>{testBusy ? 'Sending…' : 'Send test'}</PillButton>

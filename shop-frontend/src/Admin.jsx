@@ -60,6 +60,16 @@ const authHeaders = () => {
 // The Windows desktop app (Electron). Its main process polls the alert feed
 // and shows the Windows toasts itself — there is no web push on the PC.
 const isDesktopApp = () => typeof window !== 'undefined' && !!window.blitzDesktop;
+// Whether Windows lets the PC app's pop-ups through: 'on', 'off' (every app),
+// 'app-off' (only BlitzMall), or null when it can't be checked.
+const pcPopupStatus = async () => {
+  const desk = isDesktopApp() ? window.blitzDesktop : null;
+  if (!desk || typeof desk.notificationStatus !== 'function') return null;
+  try { return await desk.notificationStatus(); } catch (e) { return null; }
+};
+const openPcPopupSettings = () => {
+  if (isDesktopApp() && window.blitzDesktop.openNotificationSettings) window.blitzDesktop.openNotificationSettings().catch(() => {});
+};
 
 // Tabs a staff push tap / PC toast click may open, and only when this user can
 // see them — the same rule as visibleTabs in the render (owners see every tab,
@@ -370,6 +380,7 @@ function Admin({ onExit }) {
   const [newUserBranch, setNewUserBranch] = useState('');
   const [offline, setOffline] = useState(!navigator.onLine);
   const [localServerDown, setLocalServerDown] = useState(false);
+  const [pcPopups, setPcPopups] = useState(null); // pcPopupStatus()
   const [pendingSync, setPendingSync] = useState(getPendingCount());
   const [loyaltyPhone, setLoyaltyPhone] = useState('');
   const [loyaltyData, setLoyaltyData] = useState(null);
@@ -1517,6 +1528,18 @@ const loadStockTransfers = async () => {
     return () => offs.forEach(off => { try { if (typeof off === 'function') off(); } catch (e) {} });
   }, [user]);
 
+  // PC app: is Windows letting the pop-ups through? Checked again each time the
+  // window gets focus, so the warning clears once they are switched back on.
+  useEffect(() => {
+    if (!loggedIn || !isDesktopApp()) return;
+    let alive = true;
+    const check = () => pcPopupStatus().then(s => { if (alive) setPcPopups(s); });
+    check();
+    window.addEventListener('focus', check);
+    return () => { alive = false; window.removeEventListener('focus', check); };
+  }, [loggedIn]);
+  const pcPopupsBlocked = pcPopups === 'off' || pcPopups === 'app-off';
+
   const login = async (e) => {
     e.preventDefault();
     setLoginError('');
@@ -2234,10 +2257,16 @@ const loadStockTransfers = async () => {
     } finally { setNotifyBusy(false); }
     if (onPc) {
       // The PC gets alerts as Windows notifications from the shop feed — show one so that path is proven too.
-      try {
-        new Notification('🔔 Test notification', { body: 'Windows notifications are working on this PC.' });
-        msg += ' · 🖥️ A Windows test notification was shown on this PC.';
-      } catch (e) { /* notifications unavailable */ }
+      const popups = await pcPopupStatus();
+      setPcPopups(popups);
+      if (popups === 'off' || popups === 'app-off') {
+        msg += ' · 🔕 This PC: Windows is blocking pop-ups. Press Turn on, then test again.';
+      } else {
+        try {
+          new Notification('🔔 Test notification', { body: 'Windows notifications are working on this PC.' });
+          msg += " · 🖥️ This PC: test sent to Windows. If nothing popped up, check that Do not disturb is off.";
+        } catch (e) { /* notifications unavailable */ }
+      }
     }
     setNotifyResult(msg);
     return msg;
@@ -2531,6 +2560,14 @@ ${shopFooter()}
           <button type="button" className="blitz-admin-btn small" onClick={switchToCloud}>Switch to Cloud</button>
         </div>
       )}
+      {pcPopupsBlocked && (
+        <div className="hq-server-down" role="alert">
+          <span>🔕 {pcPopups === 'off'
+            ? "Windows notifications are off on this PC, so new order and stock alerts can't pop up."
+            : "Windows is blocking BlitzMall's notifications, so new order and stock alerts can't pop up."}</span>
+          <button type="button" className="blitz-admin-btn small" onClick={openPcPopupSettings}>Turn on</button>
+        </div>
+      )}
 
       {showBanner && totalAlerts > 0 && (
         <div className={"blitz-hq-notice" + (alerts.out.length || (alerts.expired||[]).length ? " urgent" : "")}>
@@ -2584,7 +2621,7 @@ ${shopFooter()}
             muted, setMuted, showBanner, setShowBanner,
             perfMode: adminPerfMode,
             setPerfMode: (v) => { setAdminPerfMode(v); try { localStorage.setItem('blitz_perf_mode', String(v)); } catch (e) {} },
-            pushStatus, sendStaffTestPush,
+            pushStatus, sendStaffTestPush, pcPopups, openPcPopupSettings,
             staffPushRegistered, staffPushReason,
             retryStaffPush: () => setStaffPushTry(n => n + 1),
             unregisterStaffPush,

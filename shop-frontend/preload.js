@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('blitzDesktop', {
   setOpenAtLogin: (on) => ipcRenderer.invoke('app:setOpenAtLogin', !!on),
   getCloseToTray: () => ipcRenderer.invoke('app:getCloseToTray'),
   setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', !!on),
+  // Does Windows let our pop-ups through? 'on', 'off' (every app) or 'app-off'.
+  notificationStatus: () => ipcRenderer.invoke('notif:status'),
+  openNotificationSettings: () => ipcRenderer.invoke('notif:openSettings'),
   // Add stock: product photos for { name, barcode, category }, best first.
   findPhotos: (query) => ipcRenderer.invoke('photos:find', query),
   // Toast clicked → callback({ tab }) ('orders' | 'inventory' | 'deliveries').
