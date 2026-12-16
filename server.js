@@ -216,6 +216,7 @@ require('./routes/backOffice')(app);
 require('./routes/supplierBills')(app);
 require('./routes/labels')(app);
 require('./routes/timeClock')(app);
+require('./routes/siteVisits')(app);
 
 // Serve React frontend for any non-API route (React Router support)
 app.get('/*path', (req, res, next) => {

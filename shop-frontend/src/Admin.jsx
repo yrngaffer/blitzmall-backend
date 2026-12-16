@@ -4,6 +4,7 @@ import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
 import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
 import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton } from './AdminBuying';
+import { VisitorsTab } from './AdminVisitors';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
 import ProductPhotos from './ProductPhotos';
 import AdminSettings from './screens/AdminSettings';
@@ -2437,6 +2438,7 @@ const loadStockTransfers = async () => {
     { id: 'bundles', label: '🧺 Combos' },
     { id: 'stocktake', label: '📋 Stock-take' },
     { id: 'tax', label: '🧾 Tax' },
+    { id: 'visitors', label: '🌐 Website' },
     { id: 'wipe', label: '🗑️ Delete' },
     { id: 'settings', label: '⚙️ Settings' },
   ];
@@ -2445,7 +2447,7 @@ const loadStockTransfers = async () => {
     sales: 'Sell', orders: 'Sell', deliveries: 'Sell', layaway: 'Sell',
     inventory: 'Store', banners: 'Store', suppliers: 'Store', bundles: 'Store', stocktake: 'Store',
     records: 'Money', expenses: 'Money', credit: 'Money', tax: 'Money',
-    customers: 'Customers', loyalty: 'Customers', reviews: 'Customers', notify: 'Customers',
+    customers: 'Customers', loyalty: 'Customers', reviews: 'Customers', notify: 'Customers', visitors: 'Customers',
     staff: 'Team', branches: 'Team', wipe: 'Team',
     settings: 'App'
   };
@@ -3871,6 +3873,7 @@ ${shopFooter()}
       {safeTab === "layaway" && <LayawayTab api={extrasApi} products={products} user={user} onStockChanged={loadProducts} />}
       {safeTab === "stocktake" && <StockTakeTab api={extrasApi} products={products} onApplied={loadProducts} />}
       {safeTab === "tax" && <TaxTab api={extrasApi} user={user} />}
+      {safeTab === "visitors" && user?.role === 'owner' && <VisitorsTab api={extrasApi} />}
 
       {safeTab === "notify" && user?.role === 'owner' && (
         <div className="blitz-admin-body">
@@ -4035,7 +4038,7 @@ ${shopFooter()}
                 <div style={{marginTop: 8, marginBottom: 8}}>
                   <p className="blitz-admin-muted" style={{fontSize:'.8rem', marginBottom: 6}}><b>Tab Access Permissions:</b></p>
                   <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 8, background: 'var(--bg-2)', padding: 10, borderRadius: 8, border: '1px solid var(--line)'}}>
-                    {[...allTabs, { id: 'returns', label: '↩️ Returns & refunds' }].map(t => (
+                    {[...allTabs.filter(t => t.id !== 'visitors'), { id: 'returns', label: '↩️ Returns & refunds' }].map(t => (
                       <label key={t.id} style={{display: 'flex', alignItems: 'center', gap: 6, fontSize: '.78rem', cursor: 'pointer', color: 'var(--text)', userSelect: 'none'}}>
                         <input 
                           type="checkbox" 
