@@ -245,7 +245,9 @@ describe('Product reviews (14)', () => {
     expect(list.count).toBe(1);
     expect(list.average).toBe(5);
     expect(list.reviews[0].name).toBe('Amina O.');
-    expect(JSON.stringify(list)).not.toMatch(/07\d{8}/); // no phone numbers leak
+    // ids are left out: random hex can look like a phone number
+    const noIds = JSON.stringify(list, (key, value) => (key === '_id' ? undefined : value));
+    expect(noIds).not.toMatch(/07\d{8}/); // no phone numbers leak
     const shown = (await request(app).get('/api/products')).body.find(p => String(p._id) === product);
     expect(shown.ratingAvg).toBe(5);
     expect(shown.ratingCount).toBe(1);
