@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
 import { enterTo } from './enterKey';
+import { dateNote, dayText, isExpired } from './expiry';
 import ErrorBoundary from './ErrorBoundary';
 import { t, getLanguage, setLanguage } from './i18n';
 import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel, applyBundles } from './pricing';
@@ -2874,9 +2875,11 @@ function App() {
             <div className="flash-sale-card">
               <div className="flash-sale-header">
                 <span className="flash-sale-title">{t('⚡ FLASH SALE')}</span>
-                <div className="flash-sale-timer">
-                  Ends in: <FlashSaleCountdown expires={closestExpiry} />
-                </div>
+                {closestExpiry && (
+                  <div className="flash-sale-timer">
+                    Ends in: <FlashSaleCountdown expires={closestExpiry} />
+                  </div>
+                )}
               </div>
               <div className="flash-sale-items">
                 {flashSaleProducts.map(p => {
@@ -2895,9 +2898,9 @@ function App() {
                           <span className="flash-price-disc">KES {discPrice}</span>
                           <span className="flash-price-orig">KES {origPrice}</span>
                         </div>
-                        <div style={{ fontSize: '0.65rem', color: 'var(--muted)', marginTop: '2px' }}>
-                          {p.flashSaleReason || 'Limited deal'}
-                        </div>
+                        {dateNote(p)
+                          ? <DateNote p={p} />
+                          : <div style={{ fontSize: '0.65rem', color: 'var(--muted)', marginTop: '2px' }}>{p.flashSaleReason || 'Limited deal'}</div>}
                       </div>
                       <button className="flash-add-btn" onClick={(e) => {
                         e.stopPropagation();
@@ -3158,6 +3161,7 @@ function App() {
               </div>
             </div>
             <div className="detail-price">KES {p.price}{unitLabel(p) ? <small> / {unitLabel(p)}</small> : null}</div>
+            <DateNote p={p} big />
             {p.ratingCount > 0 && <div className="detail-rating"><Stars value={p.ratingAvg} /> {p.ratingAvg} ({p.ratingCount})</div>}
             {dealLabels(p).length > 0 && <div className="detail-deals">{dealLabels(p).map(d => <span key={d} className="deal-chip">🏷️ {d}</span>)}</div>}
             {left !== Infinity && (
@@ -3234,7 +3238,8 @@ function App() {
             <div className="cart-row" key={productId(i)}>
               <div className="cart-thumb">{i.image ? (Array.isArray(i.image) ? <img src={i.image[0]} alt={i.name} loading="lazy" /> : <img src={i.image} alt={i.name} loading="lazy" />) : '🛍️'}</div>
               <div className="cart-info"><b>{i.name}</b><span className="cart-price">KES {lineTotalFor(i, i.quantity)}{unitLabel(i) ? <small> · KES {i.price}/{unitLabel(i)}</small> : null}</span>
-                {dealSavingsFor(i, i.quantity) > 0 && <span className="cart-deal">🏷️ {t('You save')} KES {dealSavingsFor(i, i.quantity)}</span>}</div>
+                {dealSavingsFor(i, i.quantity) > 0 && <span className="cart-deal">🏷️ {t('You save')} KES {dealSavingsFor(i, i.quantity)}</span>}
+                <DateNote p={i} /></div>
               <div className="qty-ctrl small"><button onClick={() => setQty(productId(i), Math.round((i.quantity - qtyStepOf(i)) * 100) / 100)}>−</button><b>{formatQty(i, i.quantity)}</b><button onClick={() => setQty(productId(i), Math.round((i.quantity + qtyStepOf(i)) * 100) / 100)}>+</button></div>
               <button className="trash" onClick={() => setQty(productId(i), 0)}>🗑️</button>
             </div>))}
@@ -3630,7 +3635,7 @@ function App() {
           return (
             <div className="order-card" key={o._id}>
               <div className="order-top"><b>KES {o.totalPrice}</b><span className="muted">{new Date(o.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' })}</span></div>
-              <div className="order-items">{o.items.map((it, k) => <span key={k}>{it.name} ×{it.quantity}</span>)}</div>
+              <div className="order-items">{o.items.map((it, k) => <span key={k}>{it.name} ×{it.quantity}{it.expiredOn ? ` (${t('Expired')} ${dayText(it.expiredOn)})` : ''}</span>)}</div>
               <div className="order-badges">
                 {o.status === 'cancelled' ? (
                   <span className="order-badge red">❌ Cancelled{o.refundDue > 0 ? ` · KES ${o.refundDue} refund due from the shop` : ''}</span>
@@ -3780,7 +3785,7 @@ function App() {
 
           {flashSaleProducts.length > 0 && (
             <>
-              <div className="offer-section-title">{t('⚡ Flash Sale')} <span className="deal-countdown-chip">{t('ends soon')}</span></div>
+              <div className="offer-section-title">{t('⚡ Flash Sale')} {flashSaleProducts.some(p => p.flashSaleExpires) && <span className="deal-countdown-chip">{t('ends soon')}</span>}</div>
               <div className="flash-sale-card" style={{ margin: '0 16px' }}>
                 <div className="flash-sale-items">
                   {flashSaleProducts.map(p => {
@@ -3799,6 +3804,7 @@ function App() {
                             <span className="flash-price-disc">KES {discPrice}</span>
                             <span className="flash-price-orig">KES {origPrice}</span>
                           </div>
+                          <DateNote p={p} />
                         </div>
                         <button className="flash-add-btn" onClick={(e) => { e.stopPropagation(); addToCart(p, 1); }}>+</button>
                       </div>
@@ -3946,6 +3952,13 @@ function App() {
   return null;
 }
 
+// Date line on goods past their date or in the expiry sale.
+function DateNote({ p, big }) {
+  const note = dateNote(p);
+  if (!note) return null;
+  return <div className={`date-note${isExpired(p) ? ' past' : ''}${big ? ' big' : ''}`}>{note}</div>;
+}
+
 const ProductCard = React.memo(function ProductCard({ p, left = Infinity, onOpen, onAdd, fav, onFav }) {
   const soldOut = left <= 0;
   return (
@@ -3962,7 +3975,7 @@ const ProductCard = React.memo(function ProductCard({ p, left = Infinity, onOpen
         </button>
       )}
       <div className="prod-img">{p.image ? <img src={firstImage(p.image)} alt={p.name} className="product-img-element" loading="lazy"/> : <div className="noimg">🛍️</div>}</div>
-      <div className="prod-meta"><span className="prod-name">{p.name}</span><span className="prod-price">KES {p.price}</span></div>
+      <div className="prod-meta"><span className="prod-name">{p.name}</span><span className="prod-price">KES {p.price}</span><DateNote p={p} /></div>
       <button className="prod-add" disabled={soldOut} aria-label={soldOut ? t('Out of stock') : `${t('Add to cart')}: ${p.name}`} onClick={e => { e.stopPropagation(); onAdd(p, 1); }}>+</button>
     </div>
   );

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { enterTo } from './enterKey';
 import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
-import { ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
+import { useAsk, ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
 import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton } from './AdminBuying';
 import { VisitorsTab } from './AdminVisitors';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
@@ -419,6 +419,7 @@ function Admin({ onExit }) {
 
   // Dynamic pricing rules states
   const [pricingRules, setPricingRules] = useState([]);
+  const [askPercent, askPercentSheet] = useAsk();
   const [newRuleForm, setNewRuleForm] = useState({ name: '', type: 'expiry', discountPercent: '', conditionValue: '', startHour: '', endHour: '' });
 
   // Stock transfers states
@@ -878,6 +879,19 @@ function Admin({ onExit }) {
         loadProducts();
       } else reportFail(r, d, 'change the rule');
     } catch (e) { reportError(e, 'change the rule'); }
+  };
+
+  const changeRulePercent = async (rule) => {
+    const a = await askPercent({ title: `Discount for ${rule.name}`, confirm: 'Save', fields: [{ name: 'percent', label: 'Percent off (1 to 90)', type: 'number', value: String(rule.discountPercent) }] });
+    if (!a) return;
+    try {
+      const r = await authPut(API_URL + '/admin/pricing-rules/' + rule._id, { discountPercent: a.percent });
+      const d = await r.json().catch(() => ({}));
+      if (d.success) {
+        loadPricingRules();
+        loadProducts();
+      } else reportFail(r, d, 'change the discount');
+    } catch (e) { reportError(e, 'change the discount'); }
   };
 
   const deletePricingRule = async (id) => {
@@ -1670,7 +1684,7 @@ const loadStockTransfers = async () => {
   const handleFormSubmit = React.useCallback((data) => submitRef.current(data), []);
   const handleFormNext = React.useCallback((data) => nextRef.current(data), []);
 
-  const editProduct = (p) => { setForm({ name: p.name||'', category: p.category||'', barcode: p.barcode||'', buyingPrice: p.buyingPrice??'', price: p.price??'', stock: p.stock??'', description: p.description||'', image: p.image||null, expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().slice(0,10) : '', unit: p.unit || 'pcs', soldLoose: !!p.soldLoose, qtyStep: p.qtyStep ?? '', bulkDeals: Array.isArray(p.bulkDeals) ? p.bulkDeals : [], supplierId: p.supplierId || '', taxCategory: p.taxCategory || '', reorderLevel: p.reorderLevel ?? '' }); setEditingId(p._id); setShowForm(true); window.scrollTo(0,0); };
+  const editProduct = (p) => { setForm({ name: p.name||'', category: p.category||'', barcode: p.barcode||'', buyingPrice: p.buyingPrice??'', price: p.originalPrice??p.price??'', stock: p.stock??'', description: p.description||'', image: p.image||null, expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().slice(0,10) : '', unit: p.unit || 'pcs', soldLoose: !!p.soldLoose, qtyStep: p.qtyStep ?? '', bulkDeals: Array.isArray(p.bulkDeals) ? p.bulkDeals : [], supplierId: p.supplierId || '', taxCategory: p.taxCategory || '', reorderLevel: p.reorderLevel ?? '' }); setEditingId(p._id); setShowForm(true); window.scrollTo(0,0); };
   const delProduct = async (id) => { if (!window.confirm('Delete this item?')) return; try { const r = await authDelete(API_URL + '/admin/products/' + id); const d = await r.json().catch(() => ({})); if (d && d.success) loadProducts(); else alert('❌ ' + ((d && d.error) || 'Could not delete item (HTTP ' + r.status + ').')); } catch (e) { console.error(e); alert('❌ Network error — could not delete.'); } };
   const updateOrder = async (id, payload) => {
     try {
@@ -2280,10 +2294,10 @@ const loadStockTransfers = async () => {
         Category: p.category || '',
         Barcode: p.barcode || '',
         'Buying Price': p.buyingPrice || 0,
-        'Selling Price': p.price || 0,
+        'Selling Price': p.originalPrice ?? p.price ?? 0,
         Stock: p.stock ?? 0,
         'Expiry Date': p.expiryDate ? new Date(p.expiryDate).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' }) : '',
-        'Margin KES': Math.round(((p.price||0)-(p.buyingPrice||0))*100)/100,
+        'Margin KES': Math.round(((p.originalPrice??p.price??0)-(p.buyingPrice||0))*100)/100,
       }));
       const ws = XLSX.utils.json_to_sheet(rows);
       const colWidths = [{ wch: 30 }, { wch: 15 }, { wch: 18 }, { wch: 14 }, { wch: 16 }, { wch: 8 }, { wch: 15 }, { wch: 12 }];
@@ -2890,19 +2904,20 @@ ${shopFooter()}
           {inventoryList}
 
           {/* PRICING RULES */}
+          {askPercentSheet}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginTop:20,marginBottom:16}}>
             <h3 style={{fontSize:'.95rem',marginBottom:6,fontFamily:'Unbounded, sans-serif',color:'var(--gold)'}}>🏷️ Dynamic Price Scheduler</h3>
-            <p className="blitz-admin-muted" style={{marginBottom:12,fontSize:'.8rem'}}>Schedule automated discounts for items near expiration or launch custom Happy Hour price drops.</p>
+            <p className="blitz-admin-muted" style={{marginBottom:12,fontSize:'.8rem'}}>Put goods near or past their expiry date on flash sale at the percentage you choose, or run a Happy Hour. Nothing is discounted until you add it here.</p>
             
             <form onSubmit={createPricingRule} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(130px, 1fr))',gap:8,marginBottom:16}}>
-              <input value={newRuleForm.name} onChange={e => setNewRuleForm(f=>({...f,name:e.target.value}))} placeholder="Rule Name e.g. Bread 6PM" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
+              <input value={newRuleForm.name} onChange={e => setNewRuleForm(f=>({...f,name:e.target.value}))} placeholder={newRuleForm.type === 'expiry' ? 'Name e.g. Expired goods' : 'Name e.g. Bread 6PM'} required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
               <select value={newRuleForm.type} onChange={e => setNewRuleForm(f=>({...f,type:e.target.value}))} style={{background:'var(--bg-2)',color:'var(--text)',border:'1px solid var(--line)',borderRadius:8,padding:8,fontFamily:'inherit'}}>
-                <option value="expiry">Expiry Discount</option>
+                <option value="expiry">Expiry Flash Sale</option>
                 <option value="happy_hour">Happy Hour (Time Scheduled)</option>
               </select>
-              <input type="number" value={newRuleForm.discountPercent} onChange={e => setNewRuleForm(f=>({...f,discountPercent:e.target.value}))} placeholder="Discount % e.g. 30" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
+              <input type="number" min="1" max="90" step="any" value={newRuleForm.discountPercent} onChange={e => setNewRuleForm(f=>({...f,discountPercent:e.target.value}))} placeholder="Discount % e.g. 30" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
               {newRuleForm.type === 'expiry' ? (
-                <input type="number" value={newRuleForm.conditionValue} onChange={e => setNewRuleForm(f=>({...f,conditionValue:e.target.value}))} placeholder="Within days e.g. 3" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
+                <input type="number" min="0" step="1" value={newRuleForm.conditionValue} onChange={e => setNewRuleForm(f=>({...f,conditionValue:e.target.value}))} placeholder="Days before e.g. 0" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
               ) : (
                 <>
                   <input type="text" value={newRuleForm.startHour} onChange={e => setNewRuleForm(f=>({...f,startHour:e.target.value}))} placeholder="Start Time e.g. 18:00" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
@@ -2911,6 +2926,7 @@ ${shopFooter()}
               )}
               <button className="blitz-admin-btn small" type="submit" style={{gridColumn:'1 / -1'}}>➕ Add Pricing Rule</button>
             </form>
+            {newRuleForm.type === 'expiry' && <p className="blitz-admin-muted" style={{margin:'-8px 0 14px',fontSize:'.76rem'}}>Days before: 0 starts the sale on the expiry day, 7 starts it a week earlier. It stays on after the date until you turn it off. Customers see the date on these goods.</p>}
 
             {pricingRules.length === 0 ? <p className="blitz-admin-empty sm">No active pricing rules</p> : (
               <div className="blitz-admin-list">
@@ -2918,9 +2934,10 @@ ${shopFooter()}
                   <div className="exp-row" key={r._id} style={{fontSize:'.85rem'}}>
                     <div>
                       <b>{r.name}</b>
-                      <span className="blitz-admin-muted"> · {r.type === 'expiry' ? `Within ${r.conditionValue} days of expiry` : `Daily from ${r.startHour} to ${r.endHour}`} · <b>-{r.discountPercent}% OFF</b></span>
+                      <span className="blitz-admin-muted"> · {r.type === 'expiry' ? `${Number(r.conditionValue) > 0 ? `From ${r.conditionValue} day${Number(r.conditionValue) === 1 ? '' : 's'} before expiry` : 'From the expiry day'}, and after it` : `Daily from ${r.startHour} to ${r.endHour}`} · <b>-{r.discountPercent}% OFF</b></span>
                     </div>
                     <div style={{display:'flex',gap:6}}>
+                      {user?.role === 'owner' && <button className="pos-void" type="button" onClick={() => changeRulePercent(r)}>change %</button>}
                       <button className="pos-void" type="button" onClick={() => togglePricingRule(r._id, r.active)} style={{background:r.active?'rgba(54,211,153,0.1)':'rgba(255,45,45,0.1)',color:r.active?'var(--green)':'var(--red)',border:'none',padding:'4px 8px',cursor:'pointer'}}>{r.active?'ON':'OFF'}</button>
                       <button className="pos-void" type="button" onClick={() => deletePricingRule(r._id)}>delete</button>
                     </div>
@@ -3036,7 +3053,7 @@ ${shopFooter()}
               return (
               <div className="blitz-admin-order" key={o._id}>
                 <div className="blitz-admin-order-top"><b>{o.customerName}</b><span className="blitz-admin-phone">{o.customerId}</span></div>
-                <div className="blitz-admin-order-items">{o.items.map((it,k) => <p key={k}>{it.name} ×{formatQty(it, it.quantity)} — {money(typeof it.lineTotal === 'number' ? it.lineTotal : it.price*it.quantity)}</p>)}</div>
+                <div className="blitz-admin-order-items">{o.items.map((it,k) => <p key={k}>{it.name}{it.expiredOn ? ` (expired ${fmt(it.expiredOn)})` : ''} ×{formatQty(it, it.quantity)} — {money(typeof it.lineTotal === 'number' ? it.lineTotal : it.price*it.quantity)}</p>)}</div>
                 {(o.deliverySlot || o.rider) && <div className="ax-orderinfo">{o.deliverySlot && <span>🕒 {o.deliverySlot.label}</span>}{o.rider && <span>🛵 {o.rider.name}</span>}</div>}
                 
                 {/* Delivery details, maps link, and fee adjustments */}
@@ -4230,7 +4247,7 @@ ${shopFooter()}
 
               <div style={{display:'flex',flexDirection:'column',gap:8,marginTop:10}}>
                 <button className="blitz-admin-btn" type="submit" style={{padding:12,background:'var(--orange)',color:'#fff'}}>⚡ Start Flash Sale</button>
-                {flashSaleProduct.isFlashSale && (
+                {flashSaleProduct.isFlashSale && !flashSaleProduct.expirySale && (
                   <button className="blitz-admin-btn" type="button" onClick={handleStopFlashSale} style={{padding:12,background:'none',border:'1px solid var(--red)',color:'var(--red)'}}>Stop Flash Sale</button>
                 )}
                 <button className="blitz-admin-btn" type="button" onClick={() => setShowFlashSaleModal(false)} style={{padding:12,background:'none',border:'1px solid var(--line)',color:'var(--text)'}}>Cancel</button>

@@ -89,7 +89,7 @@ async function fetchJson(url) {
 
 // Fields the public catalogue adds on the fly (live pricing rules, ratings);
 // the dev copy stores the plain product so its own pricing rules apply.
-const COMPUTED = ['appliedRules', 'discountApplied', 'isFlashSale', 'flashSaleDiscount', 'flashSaleExpires', 'flashSaleReason', 'originalPrice', 'ratingAvg', 'ratingCount'];
+const COMPUTED = ['appliedRules', 'discountApplied', 'isFlashSale', 'expirySale', 'flashSaleDiscount', 'flashSaleExpires', 'flashSaleReason', 'originalPrice', 'ratingAvg', 'ratingCount'];
 const toDoc = (item, ObjectId) => {
   const doc = { ...item };
   if (typeof doc._id === 'string' && /^[0-9a-f]{24}$/i.test(doc._id)) doc._id = new ObjectId(doc._id);

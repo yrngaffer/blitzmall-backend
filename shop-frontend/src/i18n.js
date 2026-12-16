@@ -37,7 +37,7 @@ const SW = {
   'Start shopping': 'Anza kununua', 'Browse products': 'Angalia bidhaa', 'Keep shopping': 'Endelea kununua',
   '📡 You are offline — browsing cached products': '📡 Huna mtandao — unaona bidhaa zilizohifadhiwa',
   '🔄 Tap to refresh products': '🔄 Gusa kusasisha bidhaa', "View today's deals →": 'Ona ofa za leo →',
-  '⚡ FLASH SALE': '⚡ OFA YA HARAKA', 'Only': 'Zimebaki', 'left': 'zimebaki',
+  '⚡ FLASH SALE': '⚡ OFA YA HARAKA', 'Expired': 'Muda wake uliisha', 'Best before': 'Itumike kabla ya', 'Only': 'Zimebaki', 'left': 'zimebaki',
   // cart & checkout
   '🛒 My cart': '🛒 Kikapu changu', 'Your Cart': 'Kikapu Chako', 'Your cart is empty': 'Kikapu chako ni tupu',
   'Delivery': 'Usafirishaji', 'Delivery fee': 'Ada ya usafirishaji', 'Delivery to': 'Peleka kwa',
