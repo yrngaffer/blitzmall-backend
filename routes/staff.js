@@ -28,7 +28,7 @@ module.exports = function register(app) {
   // ===== USERS & JWT AUTH =====
 
   // returns and layaway are separate permissions, the owner ticks them per cashier
-  const VALID_PERMISSIONS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'tax', 'returns', 'layaway'];
+  const VALID_PERMISSIONS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'loyalty', 'deliveries', 'suppliers', 'stocktake', 'tax', 'returns', 'layaway', 'bundles'];
   const DEFAULT_PERMISSIONS = {
     cashier: ['sales'],
     staff: ['inventory', 'orders', 'expenses', 'reviews', 'loyalty'],

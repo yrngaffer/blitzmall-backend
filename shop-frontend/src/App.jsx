@@ -82,7 +82,7 @@ const PUSH_CARD_KEY = 'blitz_push_card_dismissed_at';  // Home "turn on alerts" 
 const OLD_APK_BANNER_KEY = 'blitz_old_apk_banner_at';  // Home "update the app" banner
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // A data.screen from a customer push → the screen it opens.
-const PUSH_SCREENS = { orders: 'orders', offers: 'offers', rewards: 'rewards', home: 'home', 'repeat-orders': 'repeat-orders', layaway: 'layaway', profile: 'profile' };
+const PUSH_SCREENS = { orders: 'orders', offers: 'offers', rewards: 'rewards', home: 'home', 'repeat-orders': 'repeat-orders', layaway: 'layaway', debt: 'debt', profile: 'profile' };
 const pushTurnedOff = () => { try { return localStorage.getItem('blitz_push_enabled') === 'false'; } catch (e) { return false; } };
 const pushOffersOn = () => { try { return localStorage.getItem(PUSH_OFFERS_KEY) !== 'false'; } catch (e) { return true; } };
 const dismissedRecently = (key) => {

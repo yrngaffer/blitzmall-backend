@@ -116,6 +116,28 @@ describe('Restock', () => {
     expect((await request(app).put(`/api/admin/purchase-orders/${id}/items`).set(auth()).send({ items: [{ productId: pid, qty: 1 }] })).status).toBe(400);
   });
 
+  it('suggests goods that would run out before a slow supplier delivers', async () => {
+    const sell = async (sid, stockLeft) => {
+      const pid = await product({ stock: 500, supplierId: sid });
+      const doc = (await col.products.find({}).toArray()).find(p => String(p._id) === pid);
+      // 60 in 30 days = 2 a day
+      await request(app).post('/api/admin/sales').set(auth()).send({ items: [{ productId: pid, name: doc.name, qty: 60, price: 100 }], paymentMethod: 'cash', amountGiven: 6000 });
+      await col.products.updateOne({ _id: doc._id }, { $set: { stock: stockLeft } });
+      return pid;
+    };
+    const slow = await supplier({ leadTimeDays: 10 });
+    const fast = await supplier({ leadTimeDays: 0 });
+    const slowItem = await sell(slow, 40);
+    const fastItem = await sell(fast, 40);
+    const lineFor = (s, pid) => s.suppliers.flatMap(g => g.items).find(i => i.productId === pid);
+
+    const s14 = await buildRestockSuggestions({ coverDays: 14 });
+    expect(lineFor(s14, slowItem).suggestedQty).toBe(8); // 24 days x 2, less the 40 in stock
+    expect(lineFor(s14, fastItem)).toBeUndefined();      // 20 days of stock is enough here
+    const s30 = await buildRestockSuggestions({ coverDays: 30 });
+    expect(lineFor(s30, fastItem).suggestedQty).toBe(20);
+  });
+
   it('drafts orders in the morning only when switched on', async () => {
     const sid = await supplier();
     const pid = await product({ stock: 0 });

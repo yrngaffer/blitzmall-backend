@@ -75,7 +75,7 @@ const openPcPopupSettings = () => {
 // Tabs a staff push tap / PC toast click may open, and only when this user can
 // see them — the same rule as visibleTabs in the render (owners see every tab,
 // everyone else Settings plus the tabs in their permissions).
-const ADMIN_TAB_IDS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'banners', 'customers', 'loyalty', 'staff', 'branches', 'notify', 'deliveries', 'suppliers', 'stocktake', 'tax', 'wipe', 'settings'];
+const ADMIN_TAB_IDS = ['sales', 'inventory', 'orders', 'records', 'expenses', 'credit', 'reviews', 'banners', 'customers', 'loyalty', 'staff', 'branches', 'notify', 'deliveries', 'layaway', 'suppliers', 'bundles', 'stocktake', 'tax', 'wipe', 'settings'];
 const canOpenTab = (u, id) => !!u && typeof id === 'string' && ADMIN_TAB_IDS.includes(id)
   && (u.role === 'owner' || id === 'settings' || (Array.isArray(u.permissions) && u.permissions.includes(id)));
 // App.jsx leaves the tab a staff push / toast asked for in sessionStorage
@@ -1684,6 +1684,7 @@ const loadStockTransfers = async () => {
   const handleFormSubmit = React.useCallback((data) => submitRef.current(data), []);
   const handleFormNext = React.useCallback((data) => nextRef.current(data), []);
 
+  // p.price is the sale price while a sale is on, the form edits the normal one
   const editProduct = (p) => { setForm({ name: p.name||'', category: p.category||'', barcode: p.barcode||'', buyingPrice: p.buyingPrice??'', price: p.originalPrice??p.price??'', stock: p.stock??'', description: p.description||'', image: p.image||null, expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().slice(0,10) : '', unit: p.unit || 'pcs', soldLoose: !!p.soldLoose, qtyStep: p.qtyStep ?? '', bulkDeals: Array.isArray(p.bulkDeals) ? p.bulkDeals : [], supplierId: p.supplierId || '', taxCategory: p.taxCategory || '', reorderLevel: p.reorderLevel ?? '' }); setEditingId(p._id); setShowForm(true); window.scrollTo(0,0); };
   const delProduct = async (id) => { if (!window.confirm('Delete this item?')) return; try { const r = await authDelete(API_URL + '/admin/products/' + id); const d = await r.json().catch(() => ({})); if (d && d.success) loadProducts(); else alert('❌ ' + ((d && d.error) || 'Could not delete item (HTTP ' + r.status + ').')); } catch (e) { console.error(e); alert('❌ Network error — could not delete.'); } };
   const updateOrder = async (id, payload) => {

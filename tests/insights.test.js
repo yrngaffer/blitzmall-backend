@@ -6,6 +6,7 @@ process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/blitzmall_test';
 process.env.MPESA_MOCK_ENABLED = 'true';
 
 const { app, connectDb, client } = require('../server');
+const { buildDailyReport } = require('../lib/dailyReport');
 const { getOwnerToken, customerToken, bearer, REAUTH } = require('./helpers');
 
 let phoneSeq = 0;
@@ -48,6 +49,22 @@ describe('Owner insights', () => {
     expect(r.body.topProfit.length).toBeGreaterThan(0);
     expect(r.body.topProfit.every(p => typeof p.profit === 'number' && typeof p.name === 'string')).toBe(true);
     expect(r.body.topProfit[0].profit).toBeGreaterThanOrEqual(0);
+  });
+
+  it('leaves returned goods out of the profit list and the top items', async () => {
+    const name = uniq('InsBack');
+    const p = await request(app).post('/api/admin/products').set(auth()).send({ name, category: 'I', price: 5000, buyingPrice: 1000, stock: 500, image: [] });
+    const items = [{ productId: String(p.body.productId), name, qty: 90, price: 5000 }];
+    const sale = await request(app).post('/api/admin/sales').set(auth()).send({ items, paymentMethod: 'cash', amountGiven: 450000 });
+    const giveBack = (qty) => request(app).post(`/api/admin/sales/${sale.body.saleId}/returns`).set(auth()).send({ items: [{ index: 0, qty }], refundMethod: 'cash', reason: 'wrong item' });
+    const line = async () => (await request(app).get('/api/admin/insights').set(auth())).body.topProfit.find(x => x.name === name);
+
+    await giveBack(30);
+    expect(await line()).toMatchObject({ qty: 60, revenue: 300000, profit: 240000 });
+    expect((await buildDailyReport()).topItems.find(x => x.name === name).qty).toBe(60);
+    await giveBack(60);
+    expect(await line()).toBeUndefined();
+    expect((await buildDailyReport()).topItems.some(x => x.name === name)).toBe(false);
   });
 
   it('refuses staff without the records/expenses permission', async () => {

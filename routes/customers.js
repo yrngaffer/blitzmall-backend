@@ -31,6 +31,7 @@ const customerDataTargets = (phoneMatch, voucherMatch) => [
   ['notification_tokens', { phone: phoneMatch, role: { $ne: 'staff' } }],
   ['notifications_feed', { audience: 'customer', phone: phoneMatch }],
   ['saved_baskets', { customerId: phoneMatch }],
+  ['repeat_orders', { phone: phoneMatch }],
   ['redemptions', { customerId: phoneMatch }],
   ['coupons', { ownerPhone: voucherMatch }]
 ].filter(([name]) => col[name]);

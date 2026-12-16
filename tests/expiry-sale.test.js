@@ -151,6 +151,6 @@ it('HQ gets the normal price next to the sale price', async () => {
   const { id } = await add({ price: 199.5, expiryDate: inDays(-1) });
   await rule(40, 0);
   const p = (await request(app).get('/api/admin/products').set(auth())).body.find(x => String(x._id) === id);
-  expect(p.price).toBe(120);
+  expect(p.price).toBe(119.7); // priced in cents, so the sale price keeps them
   expect(p.originalPrice).toBe(199.5);
 });

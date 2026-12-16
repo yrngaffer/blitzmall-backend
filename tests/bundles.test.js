@@ -39,6 +39,13 @@ describe('applyBundles (pure pricing engine)', () => {
     const b = [{ _id: '1', name: 'Combo', items: [{ productId: 'A', qty: 1 }, { productId: 'B', qty: 1 }], priceType: 'percent', value: 10 }];
     expect(applyBundles(lines, b).bundleSavings).toBe(15); // 10% of 150
   });
+  it('does not count half a kilo as a whole unit', () => {
+    const b = [{ _id: '1', name: 'Combo', items: [{ productId: 'S', qty: 1 }, { productId: 'M', qty: 1 }], priceType: 'fixed', value: 200 }];
+    const basket = (kg) => [{ productId: 'S', quantity: kg, price: 200 }, { productId: 'M', quantity: 2, price: 60 }];
+    expect(applyBundles(basket(0.5), b).bundleSavings).toBe(0);
+    expect(applyBundles(basket(1), b).bundleSavings).toBe(60);
+    expect(applyBundles(basket(1.75), b).bundleSavings).toBe(60);
+  });
   it('counts whole sets only and adds bonus points per set', () => {
     const many = [{ productId: 'A', quantity: 4, price: 100 }, { productId: 'B', quantity: 3, price: 50 }];
     const b = [{ _id: '1', name: 'Combo', items: [{ productId: 'A', qty: 2 }, { productId: 'B', qty: 1 }], priceType: 'percent', value: 10, bonusPoints: 5 }];

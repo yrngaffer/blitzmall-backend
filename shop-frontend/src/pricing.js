@@ -57,7 +57,7 @@ export function applyBundles(lines, bundles, now = new Date()) {
   const priceOf = new Map();
   for (const l of (Array.isArray(lines) ? lines : [])) {
     const id = String(l.productId || l._id || l.id || '');
-    const qty = Math.round(parseFloat(l.quantity ?? l.qty) || 0);
+    const qty = Math.floor(parseFloat(l.quantity ?? l.qty) || 0); // whole units only
     if (!id || qty <= 0) continue;
     avail.set(id, (avail.get(id) || 0) + qty);
     priceOf.set(id, Math.max(0, parseFloat(l.price) || 0));

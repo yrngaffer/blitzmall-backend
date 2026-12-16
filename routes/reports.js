@@ -4,7 +4,7 @@ const { addMoney, mulMoney, subMoney, toCents, fromCents } = require('../lib/mon
 const { requireReauth } = require('../lib/mfa');
 const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
-const { costMap, generatePredictions, liveSales, orderProfit } = require('../lib/reports');
+const { costMap, generatePredictions, keptQty, liveSales, orderProfit } = require('../lib/reports');
 
 module.exports = function register(app) {
   app.get('/api/admin/summary', authenticate, async (req, res) => {
@@ -43,7 +43,7 @@ module.exports = function register(app) {
       };
       const summary = {}; for (const k in periods) summary[k] = calc(periods[k]);
       const tally = {};
-      for (const s of sales) for (const it of (s.items || [])) tally[it.name] = (tally[it.name] || 0) + (it.qty || 0);
+      for (const s of sales) for (const it of (s.items || [])) tally[it.name] = (tally[it.name] || 0) + keptQty(it);
       for (const o of orders) {
         if (o.status === 'cancelled') continue;
         for (const it of (o.items || [])) tally[it.name] = (tally[it.name] || 0) + (it.quantity || it.qty || 0);
@@ -72,7 +72,7 @@ module.exports = function register(app) {
       ]);
       const sales = liveSales(allSales);
       const tally = {};
-      for (const s of sales) for (const it of (s.items || [])) tally[it.name] = (tally[it.name] || 0) + (it.qty || 0);
+      for (const s of sales) for (const it of (s.items || [])) tally[it.name] = (tally[it.name] || 0) + keptQty(it);
       for (const o of orders) { if (o.status === 'cancelled') continue; for (const it of (o.items || [])) tally[it.name] = (tally[it.name] || 0) + (it.quantity || it.qty || 0); }
       res.json(generatePredictions(sales, orders.filter(o => o.status !== 'cancelled'), products, tally));
     } catch (err) { console.error(err); res.status(500).json({ error: 'Failed' }); }
@@ -110,11 +110,11 @@ module.exports = function register(app) {
       // Profit by product across sales + delivered-path orders.
       const prof = {};
       const addLine = (name, qty, price, buying) => {
-        if (!name) return;
+        if (!name || !(qty > 0)) return;
         const p = prof[name] || (prof[name] = { name, qty: 0, revenue: 0, profit: 0 });
         p.qty += qty; p.revenue = addMoney(p.revenue, mulMoney(price, qty)); p.profit = addMoney(p.profit, subMoney(mulMoney(price, qty), mulMoney(buying, qty)));
       };
-      for (const s of sales) for (const it of (s.items || [])) addLine(it.name, it.qty || 0, it.price || 0, it.buyingPrice || 0);
+      for (const s of sales) for (const it of (s.items || [])) addLine(it.name, keptQty(it), it.price || 0, it.buyingPrice || 0);
       for (const o of orders) for (const it of (o.items || [])) addLine(it.name, it.quantity || it.qty || 0, it.price || 0, it.buyingPrice || (costById.get(String(it._id || it.id || it.productId)) || 0));
       const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
       const byProfit = Object.values(prof).map(p => ({ ...p, revenue: round2(p.revenue), profit: round2(p.profit) }));

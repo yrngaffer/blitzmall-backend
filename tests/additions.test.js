@@ -246,6 +246,25 @@ describe('Repeat baskets', () => {
     expect(paused.lastResult.ok).toBe(false);
   });
 
+  it('stops when the owner deletes the customer', async () => {
+    const pid = await product();
+    const phone = freshPhone();
+    const token = await customerToken(request, app, phone, 'Leaving Shopper');
+    const plan = { name: 'Weekly', items: [{ _id: pid, name: 'x', quantity: 1 }], days: [0, 1, 2, 3, 4, 5, 6], hour: 7, deliveryLocation: 'Kapsoya, gate 4', useWallet: false };
+    await request(app).post('/api/customer/repeat-orders').set(bearer(token)).send(plan);
+    expect(await col.repeat_orders.countDocuments({ phone })).toBe(1);
+    const d = await request(app).post(`/api/admin/customers/${phone}/delete`).set(auth()).send({ ...REAUTH });
+    expect(d.body.deleted.repeat_orders).toBe(1);
+    expect(await col.repeat_orders.countDocuments({ phone })).toBe(0);
+    expect((await col.customer_wipe_archive.find({ wipeId: d.body.wipeId }).toArray()).some(a => a.collection === 'repeat_orders')).toBe(true);
+
+    // a plan left behind by an earlier delete is switched off, not ordered
+    await col.repeat_orders.insertOne({ ...plan, phone, active: true, nextRunAt: new Date(Date.now() - 60000), createdAt: new Date() });
+    await repeatOrdersTick(new Date());
+    expect(await col.orders.countDocuments({ customerId: phone })).toBe(0);
+    expect((await col.repeat_orders.findOne({ phone })).active).toBe(false);
+  });
+
   it('skips a run the server slept through', async () => {
     const pid = await product();
     const phone = freshPhone();
