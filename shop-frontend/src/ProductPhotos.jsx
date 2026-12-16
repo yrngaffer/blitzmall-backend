@@ -37,6 +37,8 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   pickedRef.current = picked;
   const key = searchKey({ name, barcode, category });
   const startKey = searchKey(startedWith || {});
+  const named = name.trim().length > 2;
+  const ready = barcode.trim().length > 7 || (named && category.trim().length > 2);
 
   const choose = useCallback((list) => {
     onChange({ image: list.length ? list : null, noPhotoSearch: !list.length });
@@ -94,7 +96,8 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
       onChange({ image: null, noPhotoSearch: false });
     }
     reset();
-    if (name.trim().length < 3 && barcode.trim().length < 8) return undefined;
+    // a name needs its category, or a Nivea lotion finds the shower gel
+    if (!ready) return undefined;
     const t = setTimeout(() => findRef.current(), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,13 +138,14 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   const tiles = [...own, ...usable];
   const status = searching ? 'Looking for photos…'
     : note || (results.length && !usable.length ? 'No matching photo found. Please upload one.' : '')
+    || (isPc && named && !ready && !tiles.length ? 'Pick the category too, so the right kind of product is found.' : '')
     || (usable.length && !picked.length ? 'Tap the photo that matches your item.' : '')
     || (picked.length ? `${picked.length} photo${picked.length > 1 ? 's' : ''} selected. Check it is the right one, or tap another.` : '');
 
   return (
     <div className="blitz-admin-full photo-finder">
       <div className="photo-finder-title">
-        Product photos <span>{isPc ? 'Scan the barcode, or type the brand, flavour and size' : 'Upload a photo'}</span>
+        Product photos <span>{isPc ? 'Scan the barcode, or type the brand, flavour and size, then pick the category' : 'Upload a photo'}</span>
       </div>
       <div className="photo-finder-buttons">
         {isPc && (

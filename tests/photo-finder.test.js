@@ -84,6 +84,60 @@ describe('judging a photo', () => {
     expect(matchOf('Always ultra pads 8s', 'Pads', 'Always Ultra Thin Long Pads 8pcs', page)).toBe('exact');
   });
 
+  it('lets the category decide what kind of product it is', () => {
+    const page = 'https://www.carrefour.ke/mafken/en/p/1';
+    const lotion = 'Nivea Nourishing Body Lotion 400ml';
+    const shower = 'Nivea Creme Soft Shower Gel 400ml';
+    expect(matchOf('Nivea 400ml', 'Lotion', lotion, page)).toBe('exact');
+    expect(matchOf('Nivea 400ml', 'Lotion', shower, page)).not.toBe('exact');
+    expect(matchOf('Nivea 400ml', 'Shower gel', shower, page)).toBe('exact');
+    expect(matchOf('Nivea 400ml', 'Shower gel', lotion, page)).not.toBe('exact');
+    expect(matchOf('Softcare', 'Pads', 'Softcare Maxi Sanitary Pads', page)).toBe('exact');
+    expect(matchOf('Softcare', 'Pads', 'Softcare Premium Diapers Medium', page)).not.toBe('exact');
+    expect(matchOf('Kiwi', 'Shoe polish', 'Bols Kiwi 750ml', page)).not.toBe('exact');
+    expect(matchOf('Kimbo 1kg', 'Cooking fat', 'Kimbo Vegetable Cooking Oil 1kg', page)).not.toBe('exact');
+    expect(matchOf('Prestige 400g', 'Peanut butter', 'Prestige Margarine 1kg', page)).toBe(null);
+    expect(matchOf('Vaseline 250ml', 'Jelly', 'Vaseline Cream Cocoa Glow 250ml', page)).not.toBe('exact');
+    expect(matchOf('Vaseline 250ml', 'Jelly', 'VASELINE 250ML BLUESEAL ORIGINAL PJELLY', page)).toBe('exact');
+    expect(matchOf('Dove', 'Soap', 'Dove Glowing Ritual Body Wash', page)).not.toBe('exact');
+  });
+
+  it('understands wide, unknown and wrong categories', () => {
+    const page = 'https://www.carrefour.ke/mafken/en/p/1';
+    expect(matchOf('Nivea 400ml', 'Toiletries', 'Nivea Nourishing Body Lotion 400ml', page)).toBe('exact');
+    expect(matchOf('Colgate 100ml', 'Cosmetics', 'Colgate Herbal Toothpaste 100ml', page)).not.toBe(null);
+    expect(matchOf('Nivea 400ml', 'Toiletries', 'Nivea Toy Car 400ml', page)).not.toBe('exact');
+    // a typed word counts, also when it is kept under another category
+    expect(matchOf('Brookside milk 500ml', 'Drinks', 'BROOKSIDE 500ML FRESH MILK', page)).toBe('exact');
+    expect(matchOf('Kimbo cooking fat 1kg', 'Other', 'Kimbo Vegetable Cooking Fat 1kg', page)).toBe('exact');
+    expect(matchOf('Keringet 500ml', 'Water', 'KERINGET 500ML MINERAL WATER', page)).toBe('exact');
+    expect(matchOf('Johnsons 200ml', 'Baby', "Johnson's Baby Oil 200ml", page)).toBe('exact');
+    expect(matchOf('Johnsons 200ml', 'Baby', 'Johnsons Puppy and Kitten Shampoo 200ml', page)).not.toBe('exact');
+  });
+
+  it('shows another kind of product only when there is nothing else', () => {
+    const at = (n, title) => ({ url: `https://cdn.example.com/${n}.jpg`, title, page: `https://www.carrefour.ke/mafken/en/p/${n}`, rank: n });
+    const lotion = at(1, 'Nivea Body Lotion 400ml');
+    const shampoo = at(2, 'Nivea Shampoo 400ml');
+    expect(rankFound(parseProduct('Nivea 400ml', 'Lotion'), '', [shampoo, lotion]).map(r => r.title)).toEqual([lotion.title]);
+    expect(rankFound(parseProduct('Nivea 400ml', 'Lotion'), '', [{ ...shampoo, shop: true }]).map(r => r.match)).toEqual(['likely']);
+  });
+
+  it('never picks a blurry public photo, or a steamer for a drink', () => {
+    const blurry = { url: 'https://images.openfoodfacts.org/1.jpg', title: 'Coca-Cola 350ml', page: 'https://world.openfoodfacts.org', rank: 0, barcode: true, amateur: true };
+    expect(rankFound(parseProduct('Coke 350ml', 'Drinks'), '5449000000996', [blurry]).map(r => r.match)).toEqual(['likely']);
+    const abroad = { url: 'https://example.com.pk/1.jpg', title: 'Coca Cola 350ml 42117131', page: 'https://example.com.pk/coke', rank: 0 };
+    expect(rankFound(parseProduct('Coke 350ml', 'Drinks'), '42117131', [abroad]).map(r => r.match)).toEqual(['likely']);
+    const drink = { url: 'https://foodplus.co.ke/1.jpg', title: 'STEAM 400ML ENERGY DRINK', page: 'https://foodplus.co.ke/steam.html', rank: 0, shop: true };
+    const steamer = { url: 'https://whizz.co.ke/2.jpg', title: 'Steam Steamer for Clothes, 300ml Water Tank', page: 'https://whizz.co.ke/steamer', rank: 0 };
+    expect(rankFound(parseProduct('Steam 300ml', 'Drinks'), '', [steamer, drink]).map(r => r.title)).toEqual([drink.title]);
+  });
+
+  it('never picks the banner on the front page of a website', () => {
+    expect(matchOf('Ketepa', 'Tea', 'Ketepa Kenya Tea Pride 100 Tea Bags', 'https://www.amazon.de/ketepa/dp/1')).not.toBe('exact');
+    expect(matchOf('Ketepa', 'Tea', 'Ketepa - Kenya Tea Packers', 'https://ketepa.com/')).not.toBe('exact');
+  });
+
   it('keeps packs of several away from a single one', () => {
     const page = 'https://foodplus.co.ke/item.html';
     expect(matchOf('Dettol soap 90g', 'Soap', 'DETTOL 90G 3S ORIGINAL SOAP', page)).toBe('likely');
