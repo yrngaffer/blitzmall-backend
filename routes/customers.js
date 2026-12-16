@@ -4,7 +4,7 @@ const { rowOutstanding } = require('../lib/credit');
 const { sumMoney } = require('../lib/money');
 const { auditLog, authenticate, authenticateCustomer, authorize, optionalCustomer, requirePermission } = require('../lib/auth');
 const { requireReauth } = require('../lib/mfa');
-const { ensureReferralCode } = require('../lib/customers');
+const { approveSignup, ensureReferralCode, shopValue } = require('../lib/customers');
 const { col } = require('../lib/db');
 const { reviewLimiter } = require('../lib/limiters');
 const { getLoyaltySettings, incPoints, tierFromPoints } = require('../lib/loyalty');
@@ -179,10 +179,23 @@ module.exports = function register(app) {
       const loyaltyByPhone = {};
       for (const l of loyaltyDocs) loyaltyByPhone[l.phone] = l;
       const now = Date.now();
+      // Walk-in shoppers have points, wallet cash or a lay-by under their number
+      // but no app account. They only show up when searched for.
+      const digits = cleanPhone(q);
+      if (digits.length >= 4) {
+        const known = new Set((await col.customers.find({}, { projection: { phone: 1 } }).toArray()).map(c => c.phone));
+        const laybys = await col.layaways.find({ status: { $in: ['active', 'paid'] } }).toArray();
+        const names = new Map(laybys.map(p => [p.phone, p.customerName || '']));
+        const held = loyaltyDocs.filter(l => (l.points || 0) > 0 || (l.walletBalance || 0) > 0).map(l => l.phone);
+        for (const phone of new Set([...held, ...names.keys()])) {
+          if (phone && phone.includes(digits) && !known.has(phone)) customers.push({ phone, name: names.get(phone) || '', walkIn: true });
+        }
+      }
       const rows = customers.map(c => {
         const l = loyaltyByPhone[c.phone] || {};
         return {
           phone: c.phone,
+          walkIn: !!c.walkIn,
           name: c.name || l.customerName || '',
           isOwner: !!c.isOwner,
           points: l.points || 0,
@@ -215,7 +228,8 @@ module.exports = function register(app) {
         col.wallet_transactions.find({ phone }).sort({ createdAt: -1 }).limit(50).toArray(),
         col.ai_chats ? col.ai_chats.find({ phone }).sort({ createdAt: -1 }).limit(100).toArray() : []
       ]);
-      if (!cust && !orders.length && !loyalty) return res.status(404).json({ error: 'Customer not found' });
+      const held = await shopValue(phone);
+      if (!cust && !orders.length && !loyalty && !held.hasValue) return res.status(404).json({ error: 'Customer not found' });
       const active = orders.filter(o => o.status !== 'cancelled');
       const outstandingDebt = sumMoney(credits, rowOutstanding);
       const lastWithAddr = orders.find(o => o.deliveryLocation || o.deliveryArea);
@@ -224,6 +238,7 @@ module.exports = function register(app) {
         phone,
         name: (cust && cust.name) || (active.length ? active[0].customerName : '') || '',
         isOwner: !!(cust && cust.isOwner),
+        walkIn: !cust,
         createdAt: (cust && cust.createdAt) || null,
         lastLoginAt: (cust && cust.lastLoginAt) || null,
         orderCount: active.length,
@@ -243,7 +258,10 @@ module.exports = function register(app) {
           hasSecurityQuestion: !!(cust && cust.securityQuestion),
           locked: !!(cust && cust.lockedUntil && new Date(cust.lockedUntil).getTime() > now),
           lockedUntil: (cust && cust.lockedUntil) || null,
-          failedPinAttempts: (cust && cust.failedPinAttempts) || 0
+          failedPinAttempts: (cust && cust.failedPinAttempts) || 0,
+          // Signing up is refused for this number until the owner allows it.
+          signupBlocked: !(cust && (cust.pinHash || cust.securityAnswerHash)) && (held.hasValue || !!(cust && cust.orderCount)),
+          signupAllowedUntil: held.signupAllowedUntil
         },
         orders: orders.slice(0, 20).map(o => ({ id: String(o._id), status: o.status, total: o.totalPrice || 0, createdAt: o.createdAt, items: (o.items || []).length })),
         walletLedger: walletLedger.map(w => ({ type: w.type, amount: w.amount, balanceAfter: w.balanceAfter, note: w.note || '', createdAt: w.createdAt })),
@@ -271,6 +289,24 @@ module.exports = function register(app) {
       auditLog(req, 'customer_pin_reset', `Reset PIN for ${phone} (${cust.name || 'no name'})`);
       res.json({ success: true, message: 'PIN cleared. The customer sets a new PIN with "Forgot PIN" + their security question.' });
     } catch (e) { console.error('admin reset-pin error:', e); res.status(500).json({ error: 'Failed' }); }
+  });
+
+  // Let a number that already has points, wallet cash or a lay-by create its app
+  // account, for the next hour. The owner does this once they know it is really
+  // them (standing at the counter), because whoever signs up gets the money.
+  app.post('/api/admin/customers/:phone/allow-signup', authenticate, authorize('owner'), requireReauth, async (req, res) => {
+    try {
+      const phone = cleanPhone(req.params.phone);
+      const cust = await col.customers.findOne({ phone });
+      if (cust && (cust.pinHash || cust.securityAnswerHash)) {
+        return res.status(409).json({ error: 'This number already has an account. They can sign in, or use "Forgot PIN".' });
+      }
+      const held = await shopValue(phone);
+      if (!cust && !held.hasValue) return res.status(404).json({ error: 'Nothing is held for this number, so it can sign up without your approval.' });
+      const until = await approveSignup(phone);
+      auditLog(req, 'customer_signup_allowed', `Allowed ${phone} to sign up and take over its points, wallet and lay-bys`);
+      res.json({ success: true, signupAllowedUntil: until, message: 'They can create their account in the app for the next hour.' });
+    } catch (e) { console.error('admin allow-signup error:', e); res.status(500).json({ error: 'Failed' }); }
   });
 
   // The shop owner's own shopping account: labelled "Owner" everywhere and given a

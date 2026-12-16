@@ -3,7 +3,7 @@
 const { authenticateCustomer, authenticate, authorize, auditLog } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { authLimiter } = require('../lib/limiters');
-const { isValidPin, verifySecret, lockMsLeft, registerFailedAttempt, clearAttempts } = require('../lib/customerAuth');
+const { isValidPin, checkSecret, lockedMessage, triesLeftText } = require('../lib/customerAuth');
 const { exportCustomerData, deletionBlockers, deleteCustomerData, RETENTION_DAYS } = require('../lib/privacy');
 const { cleanPhone } = require('../lib/util');
 const { requireReauth } = require('../lib/mfa');
@@ -34,17 +34,13 @@ module.exports = function register(app) {
       if (!isValidPin(pin)) return res.status(400).json({ error: 'Enter your PIN to confirm.' });
       const cust = await col.customers.findOne({ phone });
       if (!cust || !cust.pinHash) return res.status(400).json({ error: 'Set a PIN first.' });
-      const lockLeft = lockMsLeft(cust);
-      if (lockLeft > 0) return res.status(429).json({ error: `Too many wrong tries. Try again in ${Math.ceil(lockLeft / 60000)} min.`, locked: true });
-      if (!(await verifySecret(pin, cust.pinHash))) {
-        const r = await registerFailedAttempt(phone);
-        return res.status(401).json({ error: r.locked ? 'Too many wrong tries — PIN locked for 15 minutes.' : `Wrong PIN. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left.` });
-      }
-      await clearAttempts(phone);
+      const r = await checkSecret(cust, pin, cust.pinHash);
+      if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true });
+      if (!r.ok) return res.status(401).json({ error: r.locked ? 'Too many wrong tries — PIN locked for 15 minutes.' : `Wrong PIN. ${triesLeftText(r)}` });
       const blockers = await deletionBlockers(phone);
       if (blockers.length) return res.status(409).json({ error: blockers.join(' '), blockers });
-      const r = await deleteCustomerData(phone, { by: 'customer' });
-      res.json({ success: true, message: 'Your account and personal details have been deleted.', removed: r.done });
+      const out = await deleteCustomerData(phone, { by: 'customer' });
+      res.json({ success: true, message: 'Your account and personal details have been deleted.', removed: out.done });
     } catch (e) { console.error('delete-account failed:', e); res.status(500).json({ error: 'Could not delete your account. Please try again or ask the shop.' }); }
   });
 

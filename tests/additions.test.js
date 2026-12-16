@@ -130,6 +130,7 @@ describe('Lipa mdogo mdogo', () => {
     expect(minDeposit(1000)).toBe(100);
     const pid = await product({ price: 1000, buyingPrice: 700, stock: 5 });
     const phone = freshPhone();
+    const token = await customerToken(request, app, phone, 'Wanjiru');
     const items = [{ productId: pid, qty: 1, price: 1000 }];
     const low = await request(app).post('/api/admin/layaways').set(auth()).send({ phone, customerName: 'Wanjiru', items, deposit: 50, method: 'cash' });
     expect(low.status).toBe(400);
@@ -147,7 +148,6 @@ describe('Lipa mdogo mdogo', () => {
 
     // Customer pays part from the app wallet.
     await col.loyalty.insertOne({ phone, points: 0, walletBalance: 300, createdAt: new Date() });
-    const token = await customerToken(request, app, phone, 'Wanjiru');
     const w = await request(app).post(`/api/customer/layaways/${id}/pay-wallet`).set(bearer(token)).send({ amount: 300 });
     expect(w.body.success).toBe(true);
     expect(w.body.balance).toBe(500);

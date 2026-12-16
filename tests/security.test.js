@@ -192,6 +192,7 @@ describe('Points Redemption Store (owner currency)', () => {
 
   it('redeeming a settings tier binds the coupon to the phone and deducts points', async () => {
     const phone = freshPhone();
+    await customerToken(request, app, phone); // signs up before the number holds anything
     // Give the customer 150 points.
     await request(app)
       .post('/api/admin/loyalty/add-points')
@@ -218,6 +219,7 @@ describe('Points Redemption Store (owner currency)', () => {
 
   it('converts points to wallet cash at 5 pts = KES 1 (multiples of 5 only)', async () => {
     const phone = freshPhone();
+    await customerToken(request, app, phone); // signs up before the number holds anything
     await request(app).post('/api/admin/loyalty/add-points').set(auth()).send({ phone, points: 100 });
 
     // Non-multiple of 5 → refused.
@@ -239,6 +241,7 @@ describe('Points Redemption Store (owner currency)', () => {
 
   it('refuses to redeem a tier the customer cannot afford', async () => {
     const phone = freshPhone();
+    await customerToken(request, app, phone); // signs up before the number holds anything
     await request(app)
       .post('/api/admin/loyalty/add-points')
       .set(auth())

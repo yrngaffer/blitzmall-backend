@@ -243,6 +243,7 @@ describe('Till (POS) fraud controls', () => {
 describe('Records wipe protects money and evidence', () => {
   it('refuses to wipe loyalty cards while customers hold wallet cash', async () => {
     const phone = freshPhone();
+    await customerToken(request, app, phone); // signs up before the number holds anything
     await request(app).post('/api/admin/loyalty/add-points').set(owner()).send({ phone, points: 500 });
     await request(app).post('/api/loyalty/convert-to-wallet').set(bearer(await customerToken(request, app, phone))).send({ points: 500 });
     const r = await request(app).delete('/api/admin/records').set(owner()).send({ types: ['loyalty'], ...REAUTH });

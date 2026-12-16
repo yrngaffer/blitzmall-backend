@@ -3706,7 +3706,7 @@ ${shopFooter()}
                   <h4 style={{fontSize:'.85rem',color:'var(--muted)',marginBottom:4}}>🎡 Spin wheel odds (out of 100)</h4>
                   <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:6}}>
                     {(loyaltySettings.spinWeights || []).map((w, idx) => (
-                      <label key={w.prize} style={{fontSize:'.7rem',color:'var(--muted)'}}>{w.prize.replace(/_/g,' ')}
+                      <label key={idx} style={{fontSize:'.7rem',color:'var(--muted)'}}>{w.prize.replace(/_/g,' ')}
                         <input type="number" step="0.1" min="0" value={w.weight} onChange={e => setLoyaltySettings(s => { const ws = [...(s.spinWeights || [])]; ws[idx] = { ...ws[idx], weight: parseFloat(e.target.value) || 0 }; return { ...s, spinWeights: ws }; })} />
                       </label>
                     ))}

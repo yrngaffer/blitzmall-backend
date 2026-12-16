@@ -4,7 +4,7 @@ const { sumMoney } = require('../lib/money');
 const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, authorize, customerFromRequest, requirePermission, staffFromRequest } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { mpesaPushLimiter, mpesaStatusLimiter } = require('../lib/limiters');
-const { MPESA_C2B_SHORTCODE, c2bSecret, claimTillPayment, creditOrderPayment, finalizePosSale, mpesaCallbackSecret, recordTillPayment, registerC2bUrls, releaseTillPayment, requestStkPush, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
+const { MPESA_C2B_SHORTCODE, c2bSecret, claimTillPayment, cleanMpesaCode, creditOrderPayment, finalizePosSale, mpesaCallbackSecret, recordTillPayment, registerC2bUrls, releaseTillPayment, requestStkPush, tillClaimProblem, verifyMpesaRequest, verifySoon } = require('../lib/mpesa');
 const { notifyPaymentConfirmed, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
 const { cleanPosItems, saleTotals } = require('../lib/orders');
 const { cleanPhone, safeEqual } = require('../lib/util');
@@ -229,6 +229,14 @@ module.exports = function register(app) {
       if (!order || (!staff && order.customerId !== customerPhone)) return res.status(404).json({ success: false, error: 'Order not found' });
       if (order.status === 'cancelled') return res.status(400).json({ success: false, error: 'This order was cancelled.' });
       if (order.paymentStatus === 'paid') return res.status(400).json({ success: false, error: 'This order is already paid.' });
+      if (!staff) {
+        const found = await col.db.collection('mpesa_c2b').findOne({ _id: cleanMpesaCode(code), claimed: false });
+        const problem = found && await tillClaimProblem(found, order);
+        if (problem) {
+          console.warn('⚠️ Till payment claim refused:', problem, found._id, 'order', orderId);
+          return res.status(409).json({ success: false, error: "We can't match that payment to this order. Please show your M-Pesa message at the shop and they'll sort it out." });
+        }
+      }
       const by = staff ? `staff:${staff.username}` : `customer:${customerPhone}`;
       const payment = await claimTillPayment(code, { claimedFor: `order:${orderId}`, claimedBy: by });
       if (!payment) return res.status(404).json({ success: false, error: "We haven't received that M-Pesa code on our till, or it was already used. Check the code, or wait a minute and try again." });

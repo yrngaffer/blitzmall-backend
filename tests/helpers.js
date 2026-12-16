@@ -16,7 +16,7 @@ async function getOwnerToken(request, app) {
 // fresh number we enroll (set a PIN + recovery question); if the number was
 // already enrolled in an earlier run we fall back to logging in with the same
 // test PIN. Tokens are cached per phone so repeated sign-ins are cheap.
-const TEST_PIN = '1234';
+const TEST_PIN = '2846';
 const customerTokens = new Map();
 async function customerToken(request, app, phone, name = 'Test Shopper', extra = {}) {
   if (customerTokens.has(phone)) return customerTokens.get(phone);

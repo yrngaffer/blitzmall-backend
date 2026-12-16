@@ -8,10 +8,11 @@
 // customer from the admin — never read their PIN. The account always lives under
 // the phone number, so a reset never loses wallet money, points or orders.
 const { authenticateCustomer, signCustomerToken } = require('../lib/auth');
-const { createCustomerAccount, ensureReferralCode } = require('../lib/customers');
-const { clearAttempts, hashSecret, isValidPin, lockMsLeft, normalizeAnswer, registerFailedAttempt, verifySecret } = require('../lib/customerAuth');
+const { clearSignupApproval, createCustomerAccount, ensureReferralCode, shopValue } = require('../lib/customers');
+const { WEAK_PIN_ERROR, checkSecret, hashSecret, isValidPin, isWeakPin, lockedMessage, normalizeAnswer, triesLeftText } = require('../lib/customerAuth');
 const { col } = require('../lib/db');
 const { authLimiter } = require('../lib/limiters');
+const { sendPushToPhone } = require('../lib/notifications');
 const { cleanPhone, isValidPhone } = require('../lib/util');
 
 module.exports = function register(app) {
@@ -46,6 +47,7 @@ module.exports = function register(app) {
       if (!isValidPhone(phoneClean)) return res.status(400).json({ error: 'Valid phone number required' });
       if (!String(name || '').trim()) return res.status(400).json({ error: 'Your name is required' });
       if (!isValidPin(pin)) return res.status(400).json({ error: 'PIN must be 4 to 6 digits' });
+      if (isWeakPin(pin, phoneClean)) return res.status(400).json({ error: WEAK_PIN_ERROR, weakPin: true });
       if (!String(securityQuestion || '').trim() || !normalizeAnswer(securityAnswer)) {
         return res.status(400).json({ error: 'A security question and answer are required' });
       }
@@ -63,16 +65,16 @@ module.exports = function register(app) {
         // let a stranger claim the account and overwrite its recovery answer.
         return res.status(409).json({ error: 'This account already exists — use "Forgot PIN" to set a new PIN with your security question.', needsRecovery: true });
       }
-      // A funded/active legacy account (OTP era, no PIN and no recovery set) can't be
-      // proven over the phone now that SMS is gone, so only the shop owner may
-      // restore it — don't let a stranger claim its wallet/points.
+      // A number that already has something here — an old account with orders, or a
+      // walk-in shopper whose points, wallet cash or lay-by came from the till —
+      // can't be proven over the phone now that SMS is gone. Only the shop owner
+      // may let it sign up (HQ → Customers), or a stranger could claim its money.
       const existing = await col.customers.findOne({ phone: phoneClean });
-      if (existing) {
-        const loyalty = await col.loyalty.findOne({ phone: phoneClean });
-        const hasValue = (existing.orderCount || 0) > 0 || (loyalty && ((loyalty.walletBalance || 0) > 0 || (loyalty.points || 0) > 0));
-        if (hasValue) {
-          return res.status(409).json({ error: 'This number already has an account with activity — please contact the shop to restore access.', needsOwner: true });
-        }
+      const held = await shopValue(phoneClean);
+      if (((existing && existing.orderCount) || held.hasValue) && !held.signupApproved) {
+        return res.status(409).json({ error: existing
+          ? 'This number already has an account with activity — please contact the shop to restore access.'
+          : 'This number already has points or money at the shop. To keep them safe, ask the shop to allow your sign-up, then try again.', needsOwner: true });
       }
       // Creates the account (new) or refreshes a brand-new/empty one. Referral
       // bonuses are credited later, on the referred account's first delivered order.
@@ -93,6 +95,7 @@ module.exports = function register(app) {
           $unset: { lockedUntil: '' }
         }
       );
+      await clearSignupApproval(phoneClean);
       const cust = await col.customers.findOne({ phone: phoneClean });
       const referralCodeOut = await ensureReferralCode(cust);
       const token = signCustomerToken(phoneClean, cust ? cust.tokenVersion : 0);
@@ -109,17 +112,10 @@ module.exports = function register(app) {
       if (!isValidPhone(phoneClean) || !isValidPin(pin)) return res.status(400).json({ error: 'Enter your phone number and PIN' });
       const cust = await col.customers.findOne({ phone: phoneClean });
       if (!cust || !cust.pinHash) return res.status(404).json({ error: 'No PIN set for this number — create one.', needsEnroll: true });
-      const lockLeft = lockMsLeft(cust);
-      if (lockLeft > 0) {
-        return res.status(429).json({ error: `Too many wrong tries. Try again in ${Math.ceil(lockLeft / 60000)} min.`, locked: true, retryAfterSec: Math.ceil(lockLeft / 1000) });
-      }
-      const ok = await verifySecret(pin, cust.pinHash);
-      if (!ok) {
-        const r = await registerFailedAttempt(phoneClean);
-        if (r.locked) return res.status(429).json({ error: 'Too many wrong tries — PIN locked for 15 minutes. Use "Forgot PIN" or ask the shop to reset it.', locked: true, retryAfterSec: r.retryAfterSec });
-        return res.status(401).json({ error: `Wrong PIN. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left.`, attemptsLeft: r.attemptsLeft });
-      }
-      await clearAttempts(phoneClean);
+      const r = await checkSecret(cust, pin, cust.pinHash);
+      if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
+      if (r.locked) return res.status(429).json({ error: 'Too many wrong tries — PIN locked for 15 minutes. Use "Forgot PIN" or ask the shop to reset it.', locked: true, retryAfterSec: r.retryAfterSec });
+      if (!r.ok) return res.status(401).json({ error: `Wrong PIN. ${triesLeftText(r)}`, attemptsLeft: r.attemptsLeft });
       await col.customers.updateOne({ phone: phoneClean }, { $set: { lastLoginAt: new Date() } });
       const referralCode = await ensureReferralCode(cust);
       const token = signCustomerToken(phoneClean, cust.tokenVersion || 0);
@@ -142,30 +138,27 @@ module.exports = function register(app) {
 
   // Forgot PIN — step 2: answer the question and set a new PIN. Shares the login
   // lockout; a successful reset bumps tokenVersion so any old/stolen session is
-  // signed out. The account (wallet, points, orders) is untouched.
+  // signed out, and alerts the customer's phones in case it wasn't them. The
+  // account (wallet, points, orders) is untouched.
   app.post('/api/auth/reset', authLimiter, async (req, res) => {
     const { phone, securityAnswer, newPin } = req.body;
     try {
       const phoneClean = cleanPhone(phone);
       if (!isValidPhone(phoneClean)) return res.status(400).json({ error: 'Valid phone number required' });
       if (!isValidPin(newPin)) return res.status(400).json({ error: 'New PIN must be 4 to 6 digits' });
+      if (isWeakPin(newPin, phoneClean)) return res.status(400).json({ error: WEAK_PIN_ERROR, weakPin: true });
       const cust = await col.customers.findOne({ phone: phoneClean });
       if (!cust || !cust.securityAnswerHash) return res.status(404).json({ error: 'No recovery is set for this number. Please contact the shop.' });
-      const lockLeft = lockMsLeft(cust);
-      if (lockLeft > 0) {
-        return res.status(429).json({ error: `Too many wrong tries. Try again in ${Math.ceil(lockLeft / 60000)} min.`, locked: true, retryAfterSec: Math.ceil(lockLeft / 1000) });
-      }
-      const ok = await verifySecret(normalizeAnswer(securityAnswer), cust.securityAnswerHash);
-      if (!ok) {
-        const r = await registerFailedAttempt(phoneClean);
-        if (r.locked) return res.status(429).json({ error: 'Too many wrong answers — locked for 15 minutes. Please contact the shop to recover your account.', locked: true, retryAfterSec: r.retryAfterSec });
-        return res.status(401).json({ error: `Wrong answer. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left.`, attemptsLeft: r.attemptsLeft });
-      }
+      const r = await checkSecret(cust, normalizeAnswer(securityAnswer), cust.securityAnswerHash);
+      if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
+      if (r.locked) return res.status(429).json({ error: 'Too many wrong answers — locked for 15 minutes. Please contact the shop to recover your account.', locked: true, retryAfterSec: r.retryAfterSec });
+      if (!r.ok) return res.status(401).json({ error: `Wrong answer. ${triesLeftText(r)}`, attemptsLeft: r.attemptsLeft });
       const pinHash = await hashSecret(newPin);
       await col.customers.updateMany(
         { phone: phoneClean },
         { $set: { pinHash, pinSetAt: new Date(), failedPinAttempts: 0, lastLoginAt: new Date() }, $unset: { lockedUntil: '' }, $inc: { tokenVersion: 1 } }
       );
+      sendPushToPhone(phoneClean, '🔐 Your PIN was reset', "Your BlitzMall PIN was just reset and other phones were signed out. If this wasn't you, contact the shop right away.");
       const fresh = await col.customers.findOne({ phone: phoneClean });
       const referralCode = await ensureReferralCode(fresh);
       const token = signCustomerToken(phoneClean, fresh.tokenVersion || 0);
@@ -198,15 +191,18 @@ module.exports = function register(app) {
     try {
       const { currentPin, newPin } = req.body;
       if (!isValidPin(newPin)) return res.status(400).json({ error: 'PIN must be 4 to 6 digits' });
+      if (isWeakPin(newPin, req.customerPhone)) return res.status(400).json({ error: WEAK_PIN_ERROR, weakPin: true });
       const cust = await col.customers.findOne({ phone: req.customerPhone });
       if (!cust) return res.status(404).json({ error: 'Account not found' });
       // Changing an EXISTING PIN requires proving the current one, so a stolen
       // session token alone can't silently take over the account. Setting the
-      // FIRST PIN (legacy OTP-era account) needs no current PIN.
+      // FIRST PIN (legacy OTP-era account) needs no current PIN. Wrong tries
+      // count towards the same lock as signing in.
       if (cust.pinHash) {
-        if (!isValidPin(currentPin) || !(await verifySecret(currentPin, cust.pinHash))) {
-          return res.status(401).json({ error: 'Current PIN is incorrect' });
-        }
+        if (!isValidPin(currentPin)) return res.status(401).json({ error: 'Current PIN is incorrect' });
+        const r = await checkSecret(cust, currentPin, cust.pinHash);
+        if (r.locked) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
+        if (!r.ok) return res.status(401).json({ error: 'Current PIN is incorrect' });
       }
       const pinHash = await hashSecret(newPin);
       await col.customers.updateMany(

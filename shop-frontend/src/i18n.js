@@ -25,6 +25,12 @@ const SW = {
   '← Change phone number': '← Badilisha nambari ya simu', 'Owner login': 'Kuingia kwa mmiliki',
   'Everything you need. Lightning fast.': 'Kila unachohitaji. Kwa haraka.',
   'Choose an avatar': 'Chagua picha',
+  'That PIN is too easy to guess. Avoid repeats like 0000, runs like 1234, or the end of your phone number.': 'PIN hiyo ni rahisi kukisia. Epuka kurudia kama 0000, mfululizo kama 1234, au mwisho wa nambari yako ya simu.',
+  'This number already has points or money at the shop. To keep them safe, ask the shop to allow your sign-up, then try again.': 'Nambari hii tayari ina pointi au pesa dukani. Ili ziwe salama, omba duka likuruhusu kujisajili, kisha ujaribu tena.',
+  "What is your mother's maiden name?": 'Jina la ukoo la mama yako kabla ya kuolewa ni lipi?', 'What was the name of your first school?': 'Shule yako ya kwanza iliitwaje?',
+  'What is your favourite food?': 'Chakula unachokipenda zaidi ni kipi?', "What is your pet's name?": 'Mnyama wako wa nyumbani anaitwaje?',
+  'Who was your favourite teacher?': 'Mwalimu uliyempenda zaidi alikuwa nani?', 'What was your first phone?': 'Simu yako ya kwanza ilikuwa gani?',
+  'What town were you born in?': 'Ulizaliwa mji gani?', 'What is your nickname?': 'Jina lako la utani ni lipi?',
   // shop
   'Start shopping': 'Anza kununua', 'Browse products': 'Angalia bidhaa', 'Keep shopping': 'Endelea kununua',
   '📡 You are offline — browsing cached products': '📡 Huna mtandao — unaona bidhaa zilizohifadhiwa',
@@ -183,6 +189,7 @@ const SW = {
   'Invite friends': 'Alika marafiki',
   'Invite & Earn Points': 'Alika upate pointi',
   'Invite Friends': 'Alika Marafiki',
+  'When a friend joins with your code and gets an order of KES 500 or more, you earn 100 points and they get 50. Points unlock vouchers in your Points Redemption Store!': 'Rafiki akijiunga kwa msimbo wako na apokee oda ya KES 500 au zaidi, unapata pointi 100 naye anapata 50. Pointi hufungua vocha kwenye Duka lako la Kubadilisha Pointi!',
   'friends invited': 'marafiki walioalikwa',
   'YOUR REFERRAL CODE': 'MSIMBO WAKO WA MWALIKO',
   '📋 Copy my code': '📋 Nakili msimbo wangu',
@@ -279,6 +286,7 @@ const SW = {
   'of': 'kati ya', 'paid': 'imelipwa', 'Paid': 'Umelipa', 'due': 'mwisho', 'was due': 'mwisho ulikuwa',
   'Pay from wallet': 'Lipa kutoka pochi', 'Paying…': 'Inalipa…', 'Max': 'Yote', 'Amount': 'Kiasi', 'up to': 'hadi',
   'Enter an amount': 'Weka kiasi', 'Payment failed': 'Malipo yameshindwa',
+  "We can't match that payment to this order. Please show your M-Pesa message at the shop and they'll sort it out.": 'Hatuwezi kulinganisha malipo hayo na oda hii. Tafadhali onyesha ujumbe wako wa M-Pesa dukani nao watakusaidia.',
   'Fully paid! Collect your goods at the shop.': 'Umelipa yote! Chukua bidhaa zako dukani.',
   'Top up your wallet with M-Pesa': 'Ongeza pesa kwenye pochi kwa M-Pesa'
 };

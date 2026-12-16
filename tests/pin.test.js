@@ -17,7 +17,7 @@ let seq = 0;
 const newPhone = () => '07' + String(Date.now() + (seq += 37) * 7919 + Math.floor(Math.random() * 1e8)).slice(-8);
 
 const enroll = (phone, over = {}) => request(app).post('/api/auth/enroll').send({
-  phone, name: 'Test Shopper', pin: '1234', securityQuestion: 'Favourite colour?', securityAnswer: 'blue', ...over
+  phone, name: 'Test Shopper', pin: '2846', securityQuestion: 'Favourite colour?', securityAnswer: 'blue', ...over
 });
 const login = (phone, pin) => request(app).post('/api/auth/login').send({ phone, pin });
 
@@ -49,11 +49,11 @@ describe('phone + PIN sign-up (enroll)', () => {
   it('refuses to overwrite a PIN that already exists (no silent takeover)', async () => {
     const phone = newPhone();
     await enroll(phone);
-    const again = await enroll(phone, { pin: '9999' });
+    const again = await enroll(phone, { pin: '9173' });
     expect(again.statusCode).toBe(409);
     expect(again.body.hasPin).toBe(true);
     // The original PIN still works; the attempted new one does not.
-    expect((await login(phone, '1234')).statusCode).toBe(200);
+    expect((await login(phone, '2846')).statusCode).toBe(200);
     expect((await login(phone, '9999')).statusCode).toBe(401);
   });
 
@@ -75,7 +75,7 @@ describe('phone + PIN sign-in (login)', () => {
   it('signs in with the correct PIN', async () => {
     const phone = newPhone();
     await enroll(phone);
-    const res = await login(phone, '1234');
+    const res = await login(phone, '2846');
     expect(res.statusCode).toBe(200);
     expect(res.body.token).toBeTruthy();
     expect(res.body.customerId).toBe(phone);
@@ -90,7 +90,7 @@ describe('phone + PIN sign-in (login)', () => {
   });
 
   it('a number with no PIN is told to enroll', async () => {
-    const res = await login(newPhone(), '1234');
+    const res = await login(newPhone(), '2846');
     expect(res.statusCode).toBe(404);
     expect(res.body.needsEnroll).toBe(true);
   });
@@ -102,7 +102,7 @@ describe('phone + PIN sign-in (login)', () => {
     for (let i = 0; i < 5; i++) last = await login(phone, '0000');
     expect(last.statusCode).toBe(429);
     expect(last.body.locked).toBe(true);
-    const correctWhileLocked = await login(phone, '1234');
+    const correctWhileLocked = await login(phone, '2846');
     expect(correctWhileLocked.statusCode).toBe(429);
     expect(correctWhileLocked.body.locked).toBe(true);
   });
@@ -116,12 +116,12 @@ describe('forgot PIN → security-question recovery', () => {
     expect(q.statusCode).toBe(200);
     expect(q.body.securityQuestion).toBe('Favourite colour?');
     // Answer matches case/space-insensitively.
-    const reset = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: '  BLUE ', newPin: '5678' });
+    const reset = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: '  BLUE ', newPin: '5193' });
     expect(reset.statusCode).toBe(200);
     expect(reset.body.token).toBeTruthy();
     // New PIN works, old PIN does not.
-    expect((await login(phone, '5678')).statusCode).toBe(200);
-    expect((await login(phone, '1234')).statusCode).toBe(401);
+    expect((await login(phone, '5193')).statusCode).toBe(200);
+    expect((await login(phone, '2846')).statusCode).toBe(401);
     // The reset bumped tokenVersion, so the pre-reset session is dead.
     const old = await request(app).get('/api/auth/me').set(bearer(first.body.token));
     expect(old.statusCode).toBe(401);
@@ -130,9 +130,9 @@ describe('forgot PIN → security-question recovery', () => {
   it('rejects a wrong security answer', async () => {
     const phone = newPhone();
     await enroll(phone);
-    const reset = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: 'green', newPin: '5678' });
+    const reset = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: 'green', newPin: '5193' });
     expect(reset.statusCode).toBe(401);
-    expect((await login(phone, '1234')).statusCode).toBe(200); // original PIN unchanged
+    expect((await login(phone, '2846')).statusCode).toBe(200); // original PIN unchanged
   });
 });
 
@@ -154,20 +154,20 @@ describe('session controls', () => {
     expect((await request(app).post('/api/auth/change-pin').set(oldAuth).send({ newPin: '246810' })).statusCode).toBe(401);
     expect((await request(app).post('/api/auth/change-pin').set(oldAuth).send({ currentPin: '0000', newPin: '246810' })).statusCode).toBe(401);
     // Correct current PIN → fresh token issued; old sessions are invalidated.
-    const r = await request(app).post('/api/auth/change-pin').set(oldAuth).send({ currentPin: '1234', newPin: '246810' });
+    const r = await request(app).post('/api/auth/change-pin').set(oldAuth).send({ currentPin: '2846', newPin: '246810' });
     expect(r.statusCode).toBe(200);
     expect(r.body.token).toBeTruthy();
     expect((await request(app).get('/api/auth/me').set(oldAuth)).statusCode).toBe(401); // old token killed
     expect((await request(app).get('/api/auth/me').set(bearer(r.body.token))).statusCode).toBe(200); // fresh token works
     expect((await login(phone, '246810')).statusCode).toBe(200);
-    expect((await login(phone, '1234')).statusCode).toBe(401);
+    expect((await login(phone, '2846')).statusCode).toBe(401);
   });
 
   it('change-pin rejects a bad PIN and an unauthenticated caller', async () => {
     const phone = newPhone();
     const { body } = await enroll(phone);
     expect((await request(app).post('/api/auth/change-pin').set(bearer(body.token)).send({ newPin: '12' })).statusCode).toBe(400);
-    expect((await request(app).post('/api/auth/change-pin').send({ newPin: '4321' })).statusCode).toBe(401);
+    expect((await request(app).post('/api/auth/change-pin').send({ newPin: '4938' })).statusCode).toBe(401);
   });
 
   it('/api/auth/check reports whether a number has an account / PIN', async () => {
@@ -222,14 +222,14 @@ describe('admin Customers dashboard (owner-only)', () => {
     expect(reset.body.success).toBe(true);
     // Old session is dead and the old PIN no longer logs in.
     expect((await request(app).get('/api/auth/me').set(bearer(body.token))).statusCode).toBe(401);
-    expect((await login(phone, '1234')).body.needsEnroll).toBe(true);
+    expect((await login(phone, '2846')).body.needsEnroll).toBe(true);
     // The account still has recovery set, so a stranger CANNOT re-enroll to claim it.
-    const claim = await enroll(phone, { pin: '4321', securityAnswer: 'red' });
+    const claim = await enroll(phone, { pin: '4938', securityAnswer: 'red' });
     expect(claim.statusCode).toBe(409);
     expect(claim.body.needsRecovery).toBe(true);
     // The real owner answers their security question and sets a new PIN (money/points untouched).
-    const recovered = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: 'blue', newPin: '4321' });
+    const recovered = await request(app).post('/api/auth/reset').send({ phone, securityAnswer: 'blue', newPin: '4938' });
     expect(recovered.statusCode).toBe(200);
-    expect((await login(phone, '4321')).statusCode).toBe(200);
+    expect((await login(phone, '4938')).statusCode).toBe(200);
   });
 });

@@ -14,7 +14,7 @@ afterAll(async () => { if (client) await client.close(); });
 let seq = 0;
 const newPhone = () => '07' + String(Date.now() + (seq += 37) * 7919 + Math.floor(Math.random() * 1e8)).slice(-8);
 const enroll = (phone, name = 'Test Shopper') => request(app).post('/api/auth/enroll').send({
-  phone, name, pin: '1234', securityQuestion: 'Favourite colour?', securityAnswer: 'blue'
+  phone, name, pin: '2846', securityQuestion: 'Favourite colour?', securityAnswer: 'blue'
 });
 
 describe('owner account (make-owner)', () => {

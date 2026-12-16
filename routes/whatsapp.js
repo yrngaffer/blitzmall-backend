@@ -41,7 +41,7 @@ module.exports = function register(app) {
             const from = String(m.from || '').replace(/[^0-9]/g, '').slice(0, 20);
             const text = m.text && m.text.body ? String(m.text.body).slice(0, 1000) : `[${m.type || 'message'}]`;
             try { if (col.whatsapp_inbox) await col.whatsapp_inbox.insertOne({ from, text, type: m.type || 'text', waMessageId: String(m.id || ''), createdAt: new Date() }); } catch (e2) {}
-            sendPushToStaff('💬 WhatsApp message', `${from}: ${text.slice(0, 80)}`, { tab: 'orders' });
+            sendPushToStaff('💬 WhatsApp message', `${from}: ${text.slice(0, 80)}`, { tab: 'orders' }, { feedBody: 'A customer sent the shop a message.' });
           }
         }
       }

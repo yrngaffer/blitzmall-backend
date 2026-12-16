@@ -14,6 +14,7 @@ import { Capacitor } from '@capacitor/core';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import LockScreen from './LockScreen';
+import { isWeakPin, WEAK_PIN_ERROR } from './pinRules';
 import { isLockEnabled, onAppBackground, biometricCapability, hasPin, setPin, setLockConfig } from './appLock';
 import {
   getPushToken, onPushTap, onPushReceived, onPushTokenChange, isNativeApp, pushPermission,
@@ -37,14 +38,16 @@ const RECENT_KEY = 'blitz_recently_viewed';
 const LOW_STOCK_BADGE = 5; // "Only N left" shows at or below this
 const SHOP_COORDS = { lat: 0.825155, lng: 35.121834 }; // Blitz Mall, Matunda (owner GPS pin)
 // Account-recovery questions a shopper picks from at sign-up. Fixed list so the
-// recovery screen can show back the exact question they chose.
+// recovery screen can show back the exact question they chose. Nothing a
+// neighbour would know (the town you were born in, your nickname): the answer
+// resets the PIN.
 const SECURITY_QUESTIONS = [
   "What is your mother's maiden name?",
   'What was the name of your first school?',
   'What is your favourite food?',
-  'What town were you born in?',
   "What is your pet's name?",
-  'What is your nickname?'
+  'Who was your favourite teacher?',
+  'What was your first phone?'
 ];
 
 // Customer session: the server only trusts the signed token it issued after a
@@ -1858,6 +1861,7 @@ function App() {
         mode={inSetup ? (changing ? 'change' : 'setup') : 'unlock'}
         hasBiometric={!inSetup && lockCap.usable && lockCap.isFingerprint}
         allowCancel={forceLockSetup && lockConfigured}
+        phone={customer?.customerId}
         logo={<BlitzLogo size={64} />}
         onDone={async (newPin, currentPin) => {
           setLockConfigured(true); setForceLockSetup(false); setAppLocked(false);
@@ -2008,6 +2012,7 @@ function App() {
     setAuthError('');
     if (!name.trim()) { setAuthError('Please enter your name'); return; }
     if (!/^\d{4,6}$/.test(authPin)) { setAuthError('PIN must be 4–6 digits'); return; }
+    if (isWeakPin(authPin, phone)) { setAuthError(t(WEAK_PIN_ERROR)); return; }
     if (authPin !== authPin2) { setAuthError('The two PINs do not match'); return; }
     if (!securityQuestion) { setAuthError('Choose a security question'); return; }
     if (!securityAnswer.trim()) { setAuthError('Answer your security question'); return; }
@@ -2018,7 +2023,7 @@ function App() {
       if (d.success && d.token) { await completeSignIn(d, d.name || name, authPin); }
       else if (d.hasPin) { setAuthStep('login'); setAuthPin(''); setAuthError('This number already has a PIN — enter it to sign in.'); }
       else if (d.needsRecovery) { await startRecovery(); }
-      else if (d.needsOwner) { setAuthError(d.error || 'This number already has an account — please contact the shop to restore access.'); }
+      else if (d.needsOwner) { setAuthError(t(d.error || 'This number already has an account — please contact the shop to restore access.')); }
       else { setAuthError(d.error || 'Could not create your PIN.'); }
     } catch (err) { console.error(err); setAuthError('Network error. Please try again.'); }
     finally { setAuthBusy(false); }
@@ -2052,6 +2057,7 @@ function App() {
     setAuthError('');
     if (!securityAnswer.trim()) { setAuthError('Answer your security question'); return; }
     if (!/^\d{4,6}$/.test(authPin)) { setAuthError('New PIN must be 4–6 digits'); return; }
+    if (isWeakPin(authPin, phone)) { setAuthError(t(WEAK_PIN_ERROR)); return; }
     if (authPin !== authPin2) { setAuthError('The two PINs do not match'); return; }
     setAuthBusy(true);
     try {
@@ -2494,7 +2500,7 @@ function App() {
         showToast(`✅ KES ${d.amount} received — thank you!`);
         setStkStatus('confirmed'); setStkError(''); setStkOrderId(null); setTillCode('');
         setCart([]); setScreen('confirmation');
-      } else setTillCodeMsg(d.error || 'That code did not work.');
+      } else setTillCodeMsg(t(d.error || 'That code did not work.'));
     } catch (e) { setTillCodeMsg('No connection — try again.'); }
     finally { setTillCodeBusy(false); }
   };
@@ -2707,7 +2713,7 @@ function App() {
               <input className="field otp-input" type="password" inputMode="numeric" maxLength={6} placeholder="Confirm PIN" value={authPin2} onChange={e => setAuthPin2(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} />
               <select className="field" value={securityQuestion} onChange={e => setSecurityQuestion(e.target.value)}>
                 <option value="">Choose a security question…</option>
-                {SECURITY_QUESTIONS.map(q => <option key={q} value={q}>{q}</option>)}
+                {SECURITY_QUESTIONS.map(q => <option key={q} value={q}>{t(q)}</option>)}
               </select>
               <input className="field" placeholder="Your answer (to recover your account)" value={securityAnswer} onChange={e => setSecurityAnswer(e.target.value)} />
               <input className="field" placeholder="Referral code (optional) — got invited? 🎁" value={referralCode} onChange={e => setReferralCode(e.target.value)} />
@@ -2724,7 +2730,7 @@ function App() {
             <p className="muted">Reset your PIN</p>
             <p className="otp-phone">{formatPhoneDisplay(phone)}</p>
             <form onSubmit={handleAuthReset}>
-              <p className="muted" style={{ marginBottom: 6 }}>{recoverQuestion}</p>
+              <p className="muted" style={{ marginBottom: 6 }}>{t(recoverQuestion)}</p>
               <input className="field" placeholder="Your answer" value={securityAnswer} onChange={e => setSecurityAnswer(e.target.value)} autoFocus />
               <input className="field otp-input" type="password" inputMode="numeric" maxLength={6} placeholder="New PIN (4–6 digits)" value={authPin} onChange={e => setAuthPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} />
               <input className="field otp-input" type="password" inputMode="numeric" maxLength={6} placeholder="Confirm new PIN" value={authPin2} onChange={e => setAuthPin2(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} />
@@ -3900,8 +3906,8 @@ function App() {
     );
   }
 
-  // REFERRAL — share your phone code so friends get a welcome bonus and you
-  // earn loyalty points every time someone new signs up with your code.
+  // REFERRAL — share your code: once a new friend's order of KES 500 or more is
+  // delivered (REFERRAL_MIN_ORDER on the server), both of you earn points.
   if (screen === 'referral') {
     const myCode = custAccount?.referralCode || '…';
     const refCount = custAccount?.referralCount || 0;
@@ -3914,7 +3920,7 @@ function App() {
             <span style={{ fontSize: '3rem', display: 'block' }}>🎁</span>
             <h3 style={{ fontFamily: 'Unbounded, sans-serif', margin: '10px 0 6px 0', color: 'var(--gold)' }}>{t('Invite & Earn Points')}</h3>
             <p className="muted" style={{ fontSize: '.82rem', lineHeight: 1.6 }}>
-              When a friend signs in with <b>your code</b>, you earn <b style={{ color: 'var(--orange)' }}>+100 points</b> and they get a <b style={{ color: 'var(--green)' }}>+50 welcome bonus</b>. Points unlock vouchers in your Points Redemption Store!
+              {t('When a friend joins with your code and gets an order of KES 500 or more, you earn 100 points and they get 50. Points unlock vouchers in your Points Redemption Store!')}
             </p>
             <div className="referral-code-box" onClick={() => { navigator.clipboard.writeText(myCode); showToast('Referral code copied! Send it to a friend 🎉'); }}>
               <small>{t('YOUR REFERRAL CODE')}</small>

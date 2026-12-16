@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { setPin, verifyPin, setLockConfig, getLockConfig, biometricVerify } from './appLock';
+import { isWeakPin, WEAK_PIN_ERROR } from './pinRules';
+import { t } from './i18n';
 
 // On the PC app (Electron build or a desktop browser) the PIN is typed on the
 // physical keyboard, so the on-screen pad is hidden there. Phones keep the pad.
@@ -19,11 +21,13 @@ const isPcApp = (() => {
 //   'change' — change an existing PIN: verify the CURRENT PIN, then set a new one
 //   'unlock' — fingerprint (auto, when available) + PIN entry to clear the lock
 // scope: 'customer' (default) or 'admin' — picks which stored PIN this lock uses.
+// phone: the customer's number — their PIN is also their sign-in PIN, so easy
+// ones (and the end of this number) are refused, as the server does.
 // pinMin/pinMax: allowed PIN length (customer 4–6; the admin/staff lock is fixed 4).
 // onDone(newPin, currentPin) fires after setup/change (currentPin only for change);
 // onUnlock() after a successful unlock. The caller uses the PINs to keep the
 // server account-PIN in sync.
-export default function LockScreen({ mode, hasBiometric, logo, onDone, onUnlock, onCancel, allowCancel, cancelLabel = 'Cancel', scope = 'customer', pinMin = 4, pinMax = 6 }) {
+export default function LockScreen({ mode, hasBiometric, logo, onDone, onUnlock, onCancel, allowCancel, cancelLabel = 'Cancel', scope = 'customer', phone = '', pinMin = 4, pinMax = 6 }) {
   const PIN_MIN = pinMin;
   const PIN_MAX = pinMax;
   const [entry, setEntry] = useState('');
@@ -62,6 +66,7 @@ export default function LockScreen({ mode, hasBiometric, logo, onDone, onUnlock,
       }
       if (mode === 'setup' || mode === 'change') {
         if (stage === 'create') {
+          if (scope === 'customer' && isWeakPin(pin, phone)) { setError(t(WEAK_PIN_ERROR)); setEntry(''); setBusy(false); return; }
           setFirstPin(pin); setEntry(''); setStage('confirm'); setBusy(false); return;
         }
         // confirm
@@ -83,7 +88,7 @@ export default function LockScreen({ mode, hasBiometric, logo, onDone, onUnlock,
     } catch (e) {
       setBusy(false); setError('Something went wrong — try again'); setEntry('');
     }
-  }, [mode, stage, firstPin, curPin, hasBiometric, onDone, onUnlock, PIN_MIN, scope]);
+  }, [mode, stage, firstPin, curPin, hasBiometric, onDone, onUnlock, PIN_MIN, scope, phone]);
 
   const press = (digit) => {
     if (busy) return;

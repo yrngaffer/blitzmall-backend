@@ -52,7 +52,7 @@ describe('Delete my account', () => {
     await request(app).post('/api/orders').set(bearer(token)).send({ customerId: phone, customerName: 'X', items: [{ _id: pid, quantity: 1 }], paymentMethod: 'delivery' });
     const check = await request(app).get('/api/customer/delete-account').set(bearer(token));
     expect(check.body.blockers.length).toBe(3);
-    const r = await request(app).post('/api/customer/delete-account').set(bearer(token)).send({ pin: '1234' });
+    const r = await request(app).post('/api/customer/delete-account').set(bearer(token)).send({ pin: '2846' });
     expect(r.statusCode).toBe(409);
     expect(await col.customers.findOne({ phone })).toBeTruthy();
   });
@@ -69,7 +69,7 @@ describe('Delete my account', () => {
     const wrong = await request(app).post('/api/customer/delete-account').set(bearer(token)).send({ pin: '9999' });
     expect(wrong.statusCode).toBe(401);
 
-    const ok = await request(app).post('/api/customer/delete-account').set(bearer(token)).send({ pin: '1234' });
+    const ok = await request(app).post('/api/customer/delete-account').set(bearer(token)).send({ pin: '2846' });
     expect(ok.body.success).toBe(true);
     expect(await col.customers.findOne({ phone })).toBeNull();
     expect(await col.loyalty.findOne({ phone })).toBeNull();

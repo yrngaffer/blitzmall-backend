@@ -27,12 +27,13 @@ const { MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, getMpesaToken, verifyMpesaReq
 const { LOW_STOCK_THRESHOLD, notifyPaymentConfirmed, notifyStaffAlerts, parseServiceAccount, sendPushToStaffUser } = require('./lib/notifications');
 const { cancelOrderAndRestore, placeOrder, provisionalDeliveryFee } = require('./lib/orders');
 const { applyPricingRules } = require('./lib/pricing');
+const { trustProxy } = require('./lib/proxies');
 const { orderProfit } = require('./lib/reports');
 const { runDueJobs } = require('./lib/scheduler');
 const { remindOverdueDebts } = require('./lib/credit');
 
 const app = express();
-app.set('trust proxy', 1);
+app.set('trust proxy', trustProxy);
 
 // Security headers go first so the web app's own pages (index.html, sw.js…)
 // carry them too, not just the API. The CSP's job is script-src: only our own

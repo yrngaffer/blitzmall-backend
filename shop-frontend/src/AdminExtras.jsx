@@ -914,6 +914,22 @@ export function CustomersTab({ api }) {
     openDetail(phone); load(q.trim());
   };
 
+  // A walk-in's points and wallet cash go to whoever signs up with the number,
+  // so the owner says when it's really them.
+  const allowSignup = async (phone) => {
+    const out = await api.askReauth({
+      title: `Let ${phone} sign up?`,
+      message: 'Whoever creates the account in the next hour gets the points, wallet money and lay-bys held for this number. Only do this when you are sure it is really them, for example while they are at the counter.',
+      confirmLabel: 'Allow sign-up',
+      run: (creds) => api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/allow-signup', creds)
+    });
+    if (!out) return;
+    const d = out.data;
+    if (!d.success) { alert(d.error || 'Failed'); return; }
+    alert('✅ ' + (d.message || 'They can sign up now.'));
+    openDetail(phone);
+  };
+
   const makeOwner = async (phone, name) => {
     if (!window.confirm(`Make ${name || phone} YOUR owner account?\n\nIt gets the 👑 Owner label and a one-time 1,000,000-point starter boost (Platinum). Any other account labelled Owner loses the label.`)) return;
     const d = await json(await api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/make-owner', {}));
@@ -995,7 +1011,7 @@ export function CustomersTab({ api }) {
         <button className="pos-void" onClick={wipeAll}>🗑️ Delete all customers</button>
       </div>
       <input
-        placeholder="🔍 Search name or phone…" value={q} onChange={e => setQ(e.target.value)}
+        placeholder="🔍 Search name or phone (walk-ins too)…" value={q} onChange={e => setQ(e.target.value)}
         style={{ width: '100%', maxWidth: 420, marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--line)', background: 'var(--card)', color: 'var(--text)' }}
       />
 
@@ -1007,7 +1023,7 @@ export function CustomersTab({ api }) {
                 <b>{c.name || '(no name)'}</b>
                 {c.isOwner && <span className="ax-badge" style={{ marginLeft: 6 }}>👑 Owner</span>}
                 {c.locked && <span className="ax-badge cancelled" style={{ marginLeft: 6 }}>locked</span>}
-                {!c.hasPin && <span className="blitz-admin-muted" style={{ marginLeft: 6 }}>no PIN</span>}
+                {!c.hasPin && <span className="blitz-admin-muted" style={{ marginLeft: 6 }}>{c.walkIn ? 'walk-in, no app account' : 'no PIN'}</span>}
                 <div className="blitz-admin-muted">{c.phone} · {c.tier} · {c.orderCount} orders</div>
               </div>
               <div style={{ textAlign: 'right' }}>
@@ -1048,16 +1064,24 @@ export function CustomersTab({ api }) {
                   PIN: {S.hasPin ? '✅ set' : '❌ not set'}{S.locked ? ' · 🔒 LOCKED' : ''}{S.failedPinAttempts ? ` · ${S.failedPinAttempts} failed tries` : ''}
                 </div>
                 <div className="blitz-admin-muted">Security question: {S.securityQuestion || '—'}</div>
-                <div className="ax-actions">
+                {S.signupBlocked && (
+                  <div style={{ margin: '8px 0' }}>
+                    <div className="blitz-admin-muted">{S.signupAllowedUntil
+                      ? `✅ They can sign up until ${new Date(S.signupAllowedUntil).toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' })}.`
+                      : 'This number has no PIN yet. Signing up is blocked so a stranger can\'t take what it holds.'}</div>
+                    <div className="ax-actions"><button className="blitz-admin-btn small" onClick={() => allowSignup(detail.phone)}>Let them sign up (1 hour)</button></div>
+                  </div>
+                )}
+                {!detail.walkIn && <div className="ax-actions">
                   <button className="blitz-admin-btn small" onClick={() => resetPin(detail.phone, detail.name)}>Reset PIN (recover account)</button>
                   {!detail.isOwner && <button className="blitz-admin-btn small" onClick={() => makeOwner(detail.phone, detail.name)}>👑 Make this my owner account</button>}
                   <button className="pos-void" onClick={() => deleteOne(detail.phone, detail.name)}>🗑️ Delete this customer</button>
-                </div>
+                </div>}
                 <div className="ax-actions">
                   <button className="blitz-admin-btn small" onClick={() => exportData(detail.phone)}>📄 Download their data</button>
                   {!detail.isOwner && <button className="pos-void" onClick={() => eraseData(detail.phone, detail.name)}>🧹 Erase personal data (data request)</button>}
                 </div>
-                <p className="blitz-admin-muted" style={{ fontSize: '.72rem' }}>Resets the PIN only — you never see it. Confirm it's really them first (ask their security question). Money, points and orders stay safe.</p>
+                {!detail.walkIn && <p className="blitz-admin-muted" style={{ fontSize: '.72rem' }}>Resets the PIN only — you never see it. Confirm it's really them first (ask their security question). Money, points and orders stay safe.</p>}
               </div>
 
               <div className="ax-section">
