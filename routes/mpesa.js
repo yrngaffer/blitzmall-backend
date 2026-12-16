@@ -59,7 +59,8 @@ module.exports = function register(app) {
         };
         const overrides = items.filter(i => i.priceOverride);
         if (overrides.length) {
-          auditLog({ ...req, user: staff }, 'sale_price_override', `M-Pesa till sale: ${overrides.map(i => `${i.name} at KES ${i.price} (shelf ${i.priceOverride.catalogPrice})`).join('; ').slice(0, 300)}`);
+          req.user = staff;
+          auditLog(req, 'sale_price_override', `M-Pesa till sale: ${overrides.map(i => `${i.name} at KES ${i.price} (shelf ${i.priceOverride.catalogPrice})`).join('; ').slice(0, 300)}`);
         }
       } else {
         return res.status(400).json({ success: false, error: 'Nothing to pay for — an order or a till sale is required.' });
