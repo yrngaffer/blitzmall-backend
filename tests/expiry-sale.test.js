@@ -1,5 +1,4 @@
-// Goods near or past their date: normal price until the owner sets a sale in
-// HQ, then exactly the percentage the owner chose.
+// Goods past their date sell at 10% off, or at whatever the owner sets in HQ.
 const request = require('supertest');
 
 process.env.JWT_SECRET = 'test_secret_key';
@@ -11,6 +10,7 @@ const { productCache } = require('../lib/cache');
 const { applyPricingRules } = require('../lib/pricing');
 const { todayKey, expiryDayText } = require('../lib/expiry');
 const { placeOrder } = require('../lib/orders');
+const { addExpiredGoodsSale } = require('../lib/seed');
 const { announceFlashSale } = require('../lib/deals');
 const { repeatOrdersTick } = require('../lib/repeatOrders');
 const { getOwnerToken, bearer, customerToken } = require('./helpers');
@@ -46,7 +46,7 @@ const pushNaming = async (text) => {
 const order = (id, quantity = 1) => placeOrder({ phone: phone(), customerName: 'ES', items: [{ _id: id, quantity }], paymentMethod: 'delivery' });
 
 const clearRules = async () => {
-  const mine = (await col.pricing_rules.find().toArray()).filter(r => String(r.name).startsWith('ES '));
+  const mine = (await col.pricing_rules.find().toArray()).filter(r => r.type === 'expiry' || String(r.name).startsWith('ES '));
   for (const r of mine) await col.pricing_rules.deleteOne({ _id: r._id });
   productCache.del('all_products');
 };
@@ -54,7 +54,23 @@ beforeAll(async () => { await connectDb(); ownerToken = await getOwnerToken(requ
 afterEach(clearRules);
 afterAll(async () => { if (client) await client.close(); });
 
-it('nothing is discounted until the owner sets a sale', async () => {
+it('starts with 10% off expired goods, once', async () => {
+  await col.shop_settings.deleteOne({ _id: 'expiredGoodsSale_added' });
+  expect(await addExpiredGoodsSale()).toBe(true);
+  productCache.del('all_products');
+  const past = await add({ expiryDate: inDays(-1) });
+  const near = await add({ expiryDate: inDays(0) }); // last day, still in date
+  expect(await shown(past.id)).toMatchObject({ price: 180, originalPrice: 200, flashSaleDiscount: 10 });
+  expect((await shown(near.id)).price).toBe(200);
+  expect((await order(past.id, 2)).body.totalPrice).toBe(360);
+
+  // deleted in HQ: it stays away after a restart
+  await clearRules();
+  expect(await addExpiredGoodsSale()).toBe(false);
+  expect((await shown(past.id)).price).toBe(200);
+});
+
+it('nothing is discounted without a rule', async () => {
   const past = await shown((await add({ expiryDate: inDays(-5) })).id);
   const near = await shown((await add({ expiryDate: inDays(2) })).id);
   for (const p of [past, near]) {
@@ -153,4 +169,24 @@ it('HQ gets the normal price next to the sale price', async () => {
   const p = (await request(app).get('/api/admin/products').set(auth())).body.find(x => String(x._id) === id);
   expect(p.price).toBe(119.7); // priced in cents, so the sale price keeps them
   expect(p.originalPrice).toBe(199.5);
+});
+
+it('marks expired goods sold at the till on the sale and in the audit log', async () => {
+  const old = await add({ expiryDate: inDays(-1) });
+  const good = await add();
+  const items = [{ productId: old.id, qty: 1, price: 200 }, { productId: good.id, qty: 1, price: 200 }];
+  const r = await request(app).post('/api/admin/sales').set(auth()).send({ items, paymentMethod: 'cash', amountGiven: 400 });
+  expect(r.body.success).toBe(true);
+  const sale = (await col.sales.find().toArray()).find(s => String(s._id) === String(r.body.saleId));
+  expect(sale.items.map(i => !!i.expired)).toEqual([true, false]);
+  const logs = (await col.audit_logs.find().toArray()).filter(l => l.action === 'expired_item_sold');
+  expect(logs.some(l => JSON.stringify(l).includes(old.name))).toBe(true);
+});
+
+it('the shopping assistant never sends the cost price', async () => {
+  const { name } = await add({ name: 'Zedoko' });
+  const r = await request(app).post('/api/ai/chat').send({ message: `add ${name} to cart` });
+  expect(r.body.action.product.name).toBe(name);
+  expect(r.body.action.product.price).toBe(200);
+  expect(r.body.action.product).not.toHaveProperty('buyingPrice');
 });

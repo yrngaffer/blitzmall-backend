@@ -5,7 +5,7 @@ const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
 const { aiChatLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep } = require('../lib/notifications');
-const { pricedCatalog } = require('../lib/pricing');
+const { pricedCatalog, publicProduct } = require('../lib/pricing');
 
 // The admin assistant reads and writes the same data as the admin screens, so
 // it obeys the same permissions: each intent needs the permission of the tab
@@ -49,7 +49,7 @@ module.exports = function register(app) {
       }
       let action = null;
       if (intent.type === 'add_to_cart') {
-        action = { type: 'add_to_cart', product: intent.product, quantity: intent.quantity };
+        action = { type: 'add_to_cart', product: publicProduct(intent.product), quantity: intent.quantity };
       } else if (intent.orderResult) {
         action = { type: 'order_placed', orderId: intent.orderResult.orderId, total: intent.orderResult.total };
       }

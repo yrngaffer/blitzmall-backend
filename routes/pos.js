@@ -73,6 +73,10 @@ module.exports = function register(app) {
       if (overrides.length) {
         auditLog(req, 'sale_price_override', `Sale ${result.insertedId}: ${overrides.map(i => `${i.name} at KES ${i.price} (shelf ${i.priceOverride.catalogPrice})`).join('; ').slice(0, 300)}`);
       }
+      const expired = items.filter(i => i.expired);
+      if (expired.length) {
+        auditLog(req, 'expired_item_sold', `Sale ${result.insertedId}: ${expired.map(i => `${i.name} x${i.qty}`).join('; ').slice(0, 300)}`);
+      }
       invoiceSale({ ...sale, _id: result.insertedId });
       productCache.del('all_products');
       scheduleAlertSweep(); // stock just changed — check for out-of-stock / low / expiry alerts

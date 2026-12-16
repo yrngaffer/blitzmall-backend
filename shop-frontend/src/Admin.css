@@ -28,6 +28,10 @@ input, textarea, select {
 .blitz-admin-btn:hover { transform:translateY(-2px); }
 .blitz-admin-btn:disabled { opacity:.4; cursor:not-allowed; box-shadow:none; transform:none; }
 .blitz-admin-btn.small { padding:10px 16px; font-size:.9rem; }
+.expired-actions { display:flex; gap:10px; margin-top:18px; }
+.expired-actions button { flex:1; }
+.expired-sell { background:transparent; color:#ffb020; border:1px solid #ffb020; border-radius:12px; padding:10px 16px; font-weight:700; font-size:.9rem; font-family:inherit; cursor:pointer; }
+.expired-sell:hover, .expired-sell:focus-visible { background:rgba(255,176,32,.12); }
 
 /* Pulsing neon glow for the sign-in CTA */
 @keyframes adminBtnGlow {

@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { enterTo } from './enterKey';
+import { isExpired } from './expiry';
 import './Admin.css';
 import { ProductSellingFields, DeliveriesTab, SuppliersTab, StockTakeTab, TaxTab, DailyReportCard, ProductReviewsAdmin, CustomersTab, BundlesTab, MpesaReconcileCard, InsightsCard, WhatsAppCard } from './AdminExtras';
-import { useAsk, ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
+import { useAsk, ExpiredItemModal, ReturnSaleModal, ReturnsButton, LayawayTab, CostWatchCard, StaffPerformanceCard, RepeatOrdersUpcoming } from './AdminMore';
 import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton } from './AdminBuying';
 import { VisitorsTab } from './AdminVisitors';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
@@ -1832,7 +1833,18 @@ const loadStockTransfers = async () => {
 
   const pid = (p) => p._id || p.id;
   const stockOf = (id) => { const p = products.find(x => pid(x) === id); return p ? (p.stock ?? null) : null; };
-  const addToSale = (p) => { const id = pid(p); setSaleCart(c => { const ex = c.find(i => i.productId === id); if (ex) return c.map(i => i.productId === id ? { ...i, qty: snapQty(i, i.qty + qtyStepOf(i)) } : i); return [...c, { productId: id, name: p.name, price: p.price||0, buyingPrice: p.buyingPrice||0, qty: qtyStepOf(p), unit: p.unit, soldLoose: p.soldLoose, qtyStep: p.qtyStep, bulkDeals: p.bulkDeals }]; }); setScan(''); setLastChange(null); if (scanRef.current) scanRef.current.focus(); };
+  // expired goods need a deliberate "Sell anyway" before they go in the basket
+  const [expiredAsk, setExpiredAsk] = useState(null);
+  const closeExpiredAsk = () => { setExpiredAsk(null); setTimeout(() => { if (scanRef.current) scanRef.current.focus(); }, 0); };
+  const addToSale = (p, sellExpired = false) => {
+    if (isExpired(p) && sellExpired !== true && !saleCart.some(i => i.productId === pid(p))) {
+      setScan('');
+      setExpiredAsk(p);
+      return;
+    }
+    putInSale(p);
+  };
+  const putInSale = (p) => { const id = pid(p); setSaleCart(c => { const ex = c.find(i => i.productId === id); if (ex) return c.map(i => i.productId === id ? { ...i, qty: snapQty(i, i.qty + qtyStepOf(i)) } : i); return [...c, { productId: id, name: p.name, price: p.price||0, buyingPrice: p.buyingPrice||0, qty: qtyStepOf(p), unit: p.unit, soldLoose: p.soldLoose, qtyStep: p.qtyStep, bulkDeals: p.bulkDeals, expired: isExpired(p) }]; }); setScan(''); setLastChange(null); if (scanRef.current) scanRef.current.focus(); };
   const handleScanSubmit = (e) => { e.preventDefault(); const t = scan.trim(); if (!t) { if (saleCart.length) focusTender(); return; } const byCode = products.find(p => p.barcode && p.barcode === t); if (byCode) { addToSale(byCode); return; } const picked = scanSel >= 0 ? scanMatches[scanSel] : null; if (picked && (picked.stock ?? 1) > 0) { addToSale(picked); return; } const byName = products.filter(p => p.name.toLowerCase().includes(t.toLowerCase())); if (byName.length === 1) addToSale(byName[0]); };
   const scanMatches = React.useMemo(() => {
     const term = scan.trim().toLowerCase();
@@ -1882,13 +1894,13 @@ const loadStockTransfers = async () => {
   const [scanSel, setScanSel] = useState(-1);
   useEffect(() => { setScanSel(-1); }, [scan]);
   const posKeysRef = useRef(null);
-  posKeysRef.current = { completeSale, focusTender, saleCart, receipt, scan, stkStatus, showCloseShiftModal };
+  posKeysRef.current = { completeSale, focusTender, saleCart, receipt, scan, stkStatus, showCloseShiftModal, expiredAsk };
   useEffect(() => {
     if (tab !== 'sales' || !activeShift) return undefined;
     const PAY_KEYS = { F4: 'cash', F6: 'mpesa', F7: 'split', F8: 'airtel' };
     const onKey = (e) => {
       const st = posKeysRef.current;
-      if (!st || st.showCloseShiftModal) return;
+      if (!st || st.showCloseShiftModal || st.expiredAsk) return;
       const el = document.activeElement;
       const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       const focusScan = () => { if (scanRef.current) { scanRef.current.focus(); scanRef.current.select(); } };
@@ -2709,7 +2721,7 @@ ${shopFooter()}
                 {scanMatches.map((p, k) => (
                   <button key={pid(p)} className={k === scanSel ? 'sel' : ''} onClick={() => addToSale(p)} disabled={(p.stock??1) <= 0}>
                     <span>{p.name}</span>
-                    <span className="pos-suggest-meta">{money(p.price)} · {stockTag(p.stock)}</span>
+                    <span className="pos-suggest-meta">{money(p.price)} · {stockTag(p.stock)}{isExpired(p) && <span className="tag out">Expired</span>}</span>
                   </button>
                 ))}
               </div>
@@ -2723,6 +2735,7 @@ ${shopFooter()}
                     <div className="pos-cart-info">
                       <b>{i.name}</b>
                       <span className="pos-line">{money(i.price)} × {formatQty(i, i.qty)} = <b>{money(lineTotalFor(i, i.qty))}</b>{dealSavingsFor(i, i.qty) > 0 && <span className="pos-deal"> 🏷️ deal −{money(dealSavingsFor(i, i.qty))}</span>}</span>
+                      {i.expired && <span className="pos-warn">⚠ past its expiry date</span>}
                       {warn && <span className="pos-warn">⚠ only {left} in stock</span>}
                     </div>
                     <div className="blitz-admin-qty"><button onClick={() => setSaleQty(i.productId, Math.round((i.qty - qtyStepOf(i)) * 100) / 100)}>−</button>{isLoose(i) ? <input className="pos-qty-input" type="number" step={qtyStepOf(i)} value={i.qty} onChange={e => setSaleQty(i.productId, parseFloat(e.target.value) || 0)} /> : <b>{i.qty}</b>}<button onClick={() => setSaleQty(i.productId, Math.round((i.qty + qtyStepOf(i)) * 100) / 100)}>+</button></div>
@@ -2803,10 +2816,11 @@ ${shopFooter()}
             )}
             <div className="pos-recent">
               <div className="blitz-admin-row-between"><h3>Recent sales</h3>{canReturn && <ReturnsButton api={extrasApi} onChanged={() => { loadSales(); loadProducts(); }} />}</div>
+              {expiredAsk && <ExpiredItemModal product={expiredAsk} onCancel={closeExpiredAsk} onSell={() => { const p = expiredAsk; closeExpiredAsk(); addToSale(p, true); }} />}
               {returnTarget && <ReturnSaleModal api={extrasApi} sale={returnTarget} onClose={() => setReturnTarget(null)} onDone={() => { loadSales(); loadProducts(); }} />}
               {recentSales.length === 0 ? <p className="blitz-admin-empty sm">No sales yet.</p> : recentSales.map(s => (
                 <div className="pos-recent-row" key={s._id}>
-                  <div><b>{money(s.total)}</b><span className="blitz-admin-muted"> · {s.paymentMethod} · {s.staff||""} · {new Date(s.createdAt).toLocaleTimeString('en-KE',{hour:"2-digit",minute:"2-digit"})}</span></div>
+                  <div><b>{money(s.total)}</b><span className="blitz-admin-muted"> · {s.paymentMethod} · {s.staff||""} · {new Date(s.createdAt).toLocaleTimeString('en-KE',{hour:"2-digit",minute:"2-digit"})}</span>{(s.items||[]).some(i => i.expired) && <span className="pos-warn"> ⚠ expired item</span>}</div>
                   <span>
                     {canReturn && !s.fullyReturned && !s.refunded && s.paymentMethod !== 'credit' && <button className="pos-void" style={{marginRight:6}} onClick={() => setReturnTarget(s)}>return</button>}
                     {!isCashier && !s.returnSeq && <button className="pos-void" onClick={() => voidSale(s._id)}>void</button>}
@@ -2908,7 +2922,7 @@ ${shopFooter()}
           {askPercentSheet}
           <div style={{background:'var(--card)',border:'1px solid var(--line)',borderRadius:16,padding:'16px',marginTop:20,marginBottom:16}}>
             <h3 style={{fontSize:'.95rem',marginBottom:6,fontFamily:'Unbounded, sans-serif',color:'var(--gold)'}}>🏷️ Dynamic Price Scheduler</h3>
-            <p className="blitz-admin-muted" style={{marginBottom:12,fontSize:'.8rem'}}>Put goods near or past their expiry date on flash sale at the percentage you choose, or run a Happy Hour. Nothing is discounted until you add it here.</p>
+            <p className="blitz-admin-muted" style={{marginBottom:12,fontSize:'.8rem'}}>Put goods near or past their expiry date on flash sale at the percentage you choose, or run a Happy Hour. Only what is on this list is discounted.</p>
             
             <form onSubmit={createPricingRule} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(130px, 1fr))',gap:8,marginBottom:16}}>
               <input value={newRuleForm.name} onChange={e => setNewRuleForm(f=>({...f,name:e.target.value}))} placeholder={newRuleForm.type === 'expiry' ? 'Name e.g. Expired goods' : 'Name e.g. Bread 6PM'} required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
@@ -2918,7 +2932,7 @@ ${shopFooter()}
               </select>
               <input type="number" min="1" max="90" step="any" value={newRuleForm.discountPercent} onChange={e => setNewRuleForm(f=>({...f,discountPercent:e.target.value}))} placeholder="Discount % e.g. 30" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
               {newRuleForm.type === 'expiry' ? (
-                <input type="number" min="0" step="1" value={newRuleForm.conditionValue} onChange={e => setNewRuleForm(f=>({...f,conditionValue:e.target.value}))} placeholder="Days before e.g. 0" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
+                <input type="number" min="-1" step="1" value={newRuleForm.conditionValue} onChange={e => setNewRuleForm(f=>({...f,conditionValue:e.target.value}))} placeholder="Days before e.g. 0" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
               ) : (
                 <>
                   <input type="text" value={newRuleForm.startHour} onChange={e => setNewRuleForm(f=>({...f,startHour:e.target.value}))} placeholder="Start Time e.g. 18:00" required style={{padding:8,borderRadius:8,background:'var(--bg-2)',border:'1px solid var(--line)',color:'var(--text)'}} />
@@ -2927,7 +2941,7 @@ ${shopFooter()}
               )}
               <button className="blitz-admin-btn small" type="submit" style={{gridColumn:'1 / -1'}}>➕ Add Pricing Rule</button>
             </form>
-            {newRuleForm.type === 'expiry' && <p className="blitz-admin-muted" style={{margin:'-8px 0 14px',fontSize:'.76rem'}}>Days before: 0 starts the sale on the expiry day, 7 starts it a week earlier. It stays on after the date until you turn it off. Customers see the date on these goods.</p>}
+            {newRuleForm.type === 'expiry' && <p className="blitz-admin-muted" style={{margin:'-8px 0 14px',fontSize:'.76rem'}}>Days before: -1 is only for goods past their date, 0 starts the sale on the expiry day, 7 starts it a week earlier. It stays on after the date until you turn it off. Customers see the date on these goods.</p>}
 
             {pricingRules.length === 0 ? <p className="blitz-admin-empty sm">No active pricing rules</p> : (
               <div className="blitz-admin-list">
@@ -2935,7 +2949,7 @@ ${shopFooter()}
                   <div className="exp-row" key={r._id} style={{fontSize:'.85rem'}}>
                     <div>
                       <b>{r.name}</b>
-                      <span className="blitz-admin-muted"> · {r.type === 'expiry' ? `${Number(r.conditionValue) > 0 ? `From ${r.conditionValue} day${Number(r.conditionValue) === 1 ? '' : 's'} before expiry` : 'From the expiry day'}, and after it` : `Daily from ${r.startHour} to ${r.endHour}`} · <b>-{r.discountPercent}% OFF</b></span>
+                      <span className="blitz-admin-muted"> · {r.type === 'expiry' ? `${Number(r.conditionValue) > 0 ? `From ${r.conditionValue} day${Number(r.conditionValue) === 1 ? '' : 's'} before expiry, and after it` : Number(r.conditionValue) < 0 ? 'Only after the expiry date' : 'From the expiry day, and after it'}` : `Daily from ${r.startHour} to ${r.endHour}`} · <b>-{r.discountPercent}% OFF</b></span>
                     </div>
                     <div style={{display:'flex',gap:6}}>
                       {user?.role === 'owner' && <button className="pos-void" type="button" onClick={() => changeRulePercent(r)}>change %</button>}

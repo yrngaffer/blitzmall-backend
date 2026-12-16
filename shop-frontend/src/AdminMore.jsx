@@ -1,6 +1,7 @@
 // HQ: returns, lipa mdogo mdogo, cost watch, staff performance, repeat orders.
 // api = { API_URL, authGet, authPost, authPut, authDelete }, same as AdminExtras
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { dayText } from './expiry';
 
 const money = (n) => 'KES ' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-KE');
 const when = (d) => (d ? new Date(d).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -46,6 +47,32 @@ export function Modal({ title, onClose, children, wide }) {
         {children}
       </div>
     </div>
+  );
+}
+
+// Till warning for goods past their date. Enter never sells: barcode scanners
+// send Enter after every scan, so the next scan could approve it by accident.
+export function ExpiredItemModal({ product, onSell, onCancel }) {
+  const sellRef = useRef(onSell);
+  sellRef.current = onSell;
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'F10') return;
+      e.preventDefault();
+      sellRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <Modal title="⚠️ This item has expired" onClose={onCancel}>
+      <p><b>{product.name}</b> expired on {dayText(product.expiryDate)}.</p>
+      <p className="blitz-admin-muted">If you sell it anyway, the sale is marked so the owner can see it.</p>
+      <div className="expired-actions">
+        <button type="button" autoFocus className="blitz-admin-btn small" onClick={onCancel}>Don't sell</button>
+        <button type="button" className="expired-sell" onClick={onSell}>Sell anyway (F10)</button>
+      </div>
+    </Modal>
   );
 }
 

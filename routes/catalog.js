@@ -8,7 +8,7 @@ const { isMobileUA, upgradeImagesForClient } = require('../lib/images');
 const { findPhotoLater, findProductPhotos } = require('../lib/photoFinder');
 const { searchImagesLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep, sendPushToAll } = require('../lib/notifications');
-const { applyPricingRules } = require('../lib/pricing');
+const { applyPricingRules, publicProduct } = require('../lib/pricing');
 const { announceFlashSale, announceHappyHour } = require('../lib/deals');
 const { sanitizeUnitFields } = require('../lib/units');
 const { TAX_CATEGORIES } = require('../lib/etims');
@@ -35,9 +35,6 @@ const extraProductFields = (b = {}) => {
   }
   return out;
 };
-// Shoppers never see cost prices or internal alert markers.
-const PRIVATE_FIELDS = ['buyingPrice', 'cost', 'alertedOutAt', 'alertedLowAt', 'alertedExpiryAt', 'alertedExpiredAt', 'supplierId', 'taxCategory'];
-const publicProduct = (p) => { const out = { ...p }; for (const k of PRIVATE_FIELDS) delete out[k]; return out; };
 // Star ratings from product reviews (hidden ones excluded).
 async function withRatings(list) {
   try {
