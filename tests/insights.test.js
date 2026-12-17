@@ -53,16 +53,16 @@ describe('Owner insights', () => {
 
   it('leaves returned goods out of the profit list and the top items', async () => {
     const name = uniq('InsBack');
-    const p = await request(app).post('/api/admin/products').set(auth()).send({ name, category: 'I', price: 5000, buyingPrice: 1000, stock: 500, image: [] });
-    const items = [{ productId: String(p.body.productId), name, qty: 90, price: 5000 }];
-    const sale = await request(app).post('/api/admin/sales').set(auth()).send({ items, paymentMethod: 'cash', amountGiven: 450000 });
+    const p = await request(app).post('/api/admin/products').set(auth()).send({ name, category: 'I', price: 5000, buyingPrice: 1000, stock: 5000, image: [] });
+    const items = [{ productId: String(p.body.productId), name, qty: 900, price: 5000 }];
+    const sale = await request(app).post('/api/admin/sales').set(auth()).send({ items, paymentMethod: 'cash', amountGiven: 4500000 });
     const giveBack = (qty) => request(app).post(`/api/admin/sales/${sale.body.saleId}/returns`).set(auth()).send({ items: [{ index: 0, qty }], refundMethod: 'cash', reason: 'wrong item' });
     const line = async () => (await request(app).get('/api/admin/insights').set(auth())).body.topProfit.find(x => x.name === name);
 
-    await giveBack(30);
-    expect(await line()).toMatchObject({ qty: 60, revenue: 300000, profit: 240000 });
-    expect((await buildDailyReport()).topItems.find(x => x.name === name).qty).toBe(60);
-    await giveBack(60);
+    await giveBack(300);
+    expect(await line()).toMatchObject({ qty: 600, revenue: 3000000, profit: 2400000 });
+    expect((await buildDailyReport()).topItems.find(x => x.name === name).qty).toBe(600);
+    await giveBack(600);
     expect(await line()).toBeUndefined();
     expect((await buildDailyReport()).topItems.some(x => x.name === name)).toBe(false);
   });

@@ -36,7 +36,7 @@ module.exports = function register(app) {
       if (!cust || !cust.pinHash) return res.status(400).json({ error: 'Set a PIN first.' });
       const r = await checkSecret(cust, pin, cust.pinHash);
       if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true });
-      if (!r.ok) return res.status(401).json({ error: r.locked ? 'Too many wrong tries — PIN locked for 15 minutes.' : `Wrong PIN. ${triesLeftText(r)}` });
+      if (!r.ok) return res.status(401).json({ error: r.locked ? lockedMessage(r) : `Wrong PIN. ${triesLeftText(r)}` });
       const blockers = await deletionBlockers(phone);
       if (blockers.length) return res.status(409).json({ error: blockers.join(' '), blockers });
       const out = await deleteCustomerData(phone, { by: 'customer' });

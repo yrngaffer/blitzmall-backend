@@ -7,8 +7,8 @@ const { authLimiter } = require('../lib/limiters');
 const { sendPushToOwners } = require('../lib/notifications');
 const { idFilter } = require('../lib/util');
 const {
-  MFA_ROLES, ENROL_WINDOW_MS, MFA_PRIVATE_FIELDS, clearFailedAttempts, lockedForMs, lockedMessage, newEnrolment,
-  newRecoveryCodes, noteFailedAttempt, readMfaPending, requireReauth, signMfaPending, totpStep, verifySecondFactor
+  MFA_ROLES, ENROL_WINDOW_MS, MFA_PRIVATE_FIELDS, clearFailedAttempts, giveTryBack, lockedMessage, newEnrolment, newRecoveryCodes,
+  noteFailedAttempt, readMfaPending, requireReauth, signMfaPending, takeAttempt, totpStep, verifySecondFactor
 } = require('../lib/mfa');
 // Compared against when the username doesn't exist, so a miss costs the same
 // bcrypt time as a wrong password (no username enumeration by timing).
@@ -83,7 +83,7 @@ module.exports = function register(app) {
         return res.status(401).json({ error: 'No owner account found. Create one first.', needsSetup: true });
       }
       const user = await col.users.findOne({ username: uname });
-      const lockedFor = lockedForMs(user);
+      const lockedFor = user ? await takeAttempt(req, user) : 0;
       if (lockedFor > 0) {
         auditLog(req, 'login_blocked_locked', `Sign-in attempt on locked account ${uname}`, uname);
         return res.status(429).json({ error: lockedMessage(lockedFor), locked: true });
@@ -97,6 +97,7 @@ module.exports = function register(app) {
       if (user.mfaEnabled) {
         // The failed-attempt count is only cleared once the code is right too,
         // so knowing the password doesn't buy unlimited code guesses.
+        await giveTryBack(user);
         return res.json({ success: false, mfaRequired: true, mfaToken: signMfaPending(user), error: 'Enter the 6-digit code from your authenticator app.' });
       }
       await clearFailedAttempts(user);
@@ -116,15 +117,15 @@ module.exports = function register(app) {
     try {
       const user = await col.users.findOne(idFilter(pending.mfaUid));
       if (!user || !user.mfaEnabled || (user.tokenVersion || 0) !== (pending.tv || 0)) return res.status(401).json(restart);
-      const lockedFor = lockedForMs(user);
+      if (!code) return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
+      const lockedFor = await takeAttempt(req, user);
       if (lockedFor > 0) {
         auditLog(req, 'login_blocked_locked', `Code entered on locked account ${user.username}`, user.username);
         return res.status(429).json({ error: lockedMessage(lockedFor), locked: true });
       }
-      if (!code) return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
       const r = await verifySecondFactor(user, code);
       if (!r.ok) {
-        if (r.reused) return res.status(401).json({ error: 'That code was already used — wait for the next one.' });
+        if (r.reused) { await giveTryBack(user); return res.status(401).json({ error: 'That code was already used — wait for the next one.' }); }
         await noteFailedAttempt(req, user, 'login_mfa_failed', `Wrong sign-in code for "${user.username}"`);
         return res.status(401).json({ error: 'That code is wrong or expired.' });
       }
@@ -144,16 +145,19 @@ module.exports = function register(app) {
   });
 
   // Settings → My account: change my own password. Every other device is
-  // signed out; this device gets a fresh token so it stays signed in.
-  app.post('/api/admin/me/password', authenticate, authLimiter, async (req, res) => {
+  // signed out; this device gets a fresh token so it stays signed in. Confirmed
+  // like every other sensitive change: the current password, the authenticator
+  // code when two-step sign-in is on, and wrong tries lock the account.
+  const checkNewPassword = (req, res, next) => {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Current and new password required' });
     if (passwordProblem(newPassword)) return res.status(400).json({ error: 'New ' + passwordProblem(newPassword).toLowerCase() });
+    next();
+  };
+  app.post('/api/admin/me/password', authenticate, authLimiter, checkNewPassword, requireReauth, async (req, res) => {
+    const { newPassword } = req.body;
     try {
       const user = await col.users.findOne(idFilter(req.user.userId));
-      if (!user || !(await bcrypt.compare(String(currentPassword), user.password))) {
-        return res.status(400).json({ error: 'Your current password is incorrect' });
-      }
       const nextVersion = (user.tokenVersion || 0) + 1;
       await col.users.updateOne({ _id: user._id }, { $set: { password: await bcrypt.hash(String(newPassword), 10), tokenVersion: nextVersion, passwordChangedAt: new Date() } });
       forgetStaffSession(user._id);
@@ -345,7 +349,7 @@ module.exports = function register(app) {
   });
 
   // Delete a user — their existing tokens die with the account.
-  app.delete('/api/admin/users/:userId', authenticate, authorize('owner'), async (req, res) => {
+  app.delete('/api/admin/users/:userId', authenticate, authorize('owner'), requireReauth, async (req, res) => {
     try {
       const user = await col.users.findOne(idFilter(req.params.userId));
       if (!user) return res.status(404).json({ error: 'User not found' });

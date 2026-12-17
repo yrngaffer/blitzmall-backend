@@ -114,7 +114,7 @@ describe('Settings endpoints', () => {
     const login = await request(app).post('/api/admin/login').send({ username, password: 'oldpass1' });
     const oldToken = login.body.token;
     const wrong = await request(app).post('/api/admin/me/password').set(bearer(oldToken)).send({ currentPassword: 'nope', newPassword: 'newpass1' });
-    expect(wrong.statusCode).toBe(400);
+    expect(wrong.statusCode).toBe(403);
     const ok = await request(app).post('/api/admin/me/password').set(bearer(oldToken)).send({ currentPassword: 'oldpass1', newPassword: 'newpass1' });
     expect(ok.body.success).toBe(true);
     expect((await request(app).get('/api/admin/me').set(bearer(oldToken))).statusCode).toBe(401);

@@ -6,6 +6,7 @@ const { col } = require('../lib/db');
 const { aiChatLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep } = require('../lib/notifications');
 const { pricedCatalog, publicProduct } = require('../lib/pricing');
+const { linkPhotos } = require('../lib/photos');
 
 // The admin assistant reads and writes the same data as the admin screens, so
 // it obeys the same permissions: each intent needs the permission of the tab
@@ -49,7 +50,9 @@ module.exports = function register(app) {
       }
       let action = null;
       if (intent.type === 'add_to_cart') {
-        action = { type: 'add_to_cart', product: publicProduct(intent.product), quantity: intent.quantity };
+        const photo = await col.products.findOne({ _id: intent.product._id }, { projection: { image: 1 } });
+        const [product] = linkPhotos(req, [{ ...publicProduct(intent.product), image: photo && photo.image }]);
+        action = { type: 'add_to_cart', product, quantity: intent.quantity };
       } else if (intent.orderResult) {
         action = { type: 'order_placed', orderId: intent.orderResult.orderId, total: intent.orderResult.total };
       }

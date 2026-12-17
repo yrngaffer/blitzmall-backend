@@ -128,9 +128,11 @@ it('tells the customer when goods are past their date', async () => {
   const { id, name } = await add({ name: 'Zedoko', expiryDate: inDays(-4) });
   const text = expiryDayText(inDays(-4));
   await rule(35, 3);
-  expect((await shown(id)).flashSaleReason).toBe('Expired ' + text);
+  expect((await shown(id)).flashSaleReason).toBe('Clearance · Expiry date ' + text);
   const near = await add({ expiryDate: inDays(2) });
-  expect((await shown(near.id)).flashSaleReason).toBe('Best before ' + expiryDayText(inDays(2)));
+  const onOffer = await shown(near.id); // close to its date: on offer, no reason given
+  expect(onOffer.isFlashSale).toBe(true);
+  expect(onOffer.flashSaleReason).toBe('');
 
   // on the order, for the customer and for packing
   const placed = await order(id);
@@ -139,13 +141,13 @@ it('tells the customer when goods are past their date', async () => {
 
   // the shopping assistant
   const chat = await request(app).post('/api/ai/chat').send({ message: `add ${name} to cart` });
-  expect(chat.body.response).toContain('Expired ' + text);
+  expect(chat.body.response).toContain('Clearance · Expiry date ' + text);
 
   // the flash sale notification
   const product = (await col.products.find().toArray()).find(x => String(x._id) === id);
   expect(await announceFlashSale({ ...product, flashSale: true, flashSaleDiscount: 20, flashSaleExpires: new Date(Date.now() + DAY) })).toBe(true);
   const note = await pushNaming(`${name} (`);
-  expect(note.body).toContain(`(expired ${text})`);
+  expect(note.body).toContain(`(Clearance · Expiry date ${text})`);
 });
 
 it('names expired goods in a repeat order reminder', async () => {
@@ -201,7 +203,12 @@ it('HQ lists goods as expired only once their last day is over', async () => {
   expect(names(r.expired)).toEqual([past.name]);
   expect(names(r.expiringSoon)).toEqual([today.name, week.name].sort());
 
-  const chat = await request(app).post('/api/admin/ai/chat').set(auth()).send({ message: 'which goods expire soon' });
-  expect(chat.body.response).toContain(today.name);
-  expect(chat.body.response).not.toContain(past.name);
+  // the HQ assistant gives the same two lists, however it is asked
+  for (const message of ['which goods expire soon', 'what is expiring soon', 'anything expired?', 'what expires today']) {
+    const chat = await request(app).post('/api/admin/ai/chat').set(auth()).send({ message });
+    const [old, soon] = chat.body.response.split('Expiring Soon');
+    expect(old).toContain(past.name);
+    expect(old).not.toContain(today.name);
+    expect(soon).toContain(today.name);
+  }
 });

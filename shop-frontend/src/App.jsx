@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
 import { enterTo } from './enterKey';
-import { dateNote, dayText, isExpired } from './expiry';
+import { clearanceNote, dateNote } from './expiry';
 import ErrorBoundary from './ErrorBoundary';
 import { t, getLanguage, setLanguage } from './i18n';
 import { lineTotalFor, dealSavingsFor, dealLabels, qtyStepOf, snapQty, formatQty, isLoose, unitLabel, applyBundles } from './pricing';
@@ -24,6 +24,7 @@ import {
 } from './push';
 import { getDefaultApiUrl } from './apiUrl';
 import { withoutInlinePhotos } from './offline';
+import ProductImage from './ProductImage';
 import { waShareLink } from './whatsapp';
 const Admin = React.lazy(() => import('./Admin'));
 
@@ -188,9 +189,8 @@ const getAvatarSrc = (src) => {
   return src.startsWith('/') ? src.substring(1) : src;
 };
 
-// Product images may be a single URL or an array of up to 3. These helpers keep
-// the default display to one photo and expose the full set for the tap gallery.
-const firstImage = (img) => (Array.isArray(img) ? img[0] : img);
+// Product images may be a single URL or an array of up to 3. ProductImage shows
+// the first; this is the full set for the tap gallery.
 const allImages = (img) => (Array.isArray(img) ? img.filter(Boolean) : (img ? [img] : []));
 // Upscale Open Food/Beauty Facts thumbnails (…front_en.3.400.jpg) to full-res
 // so the tapped gallery is crisp and clear. Other URLs pass through unchanged.
@@ -2890,7 +2890,7 @@ function App() {
                     <div className="flash-item" key={`flash-${p._id || p.id}`} onClick={() => openProduct(p)}>
                       <span className="flash-badge">-{pct}%</span>
                       <div className="flash-item-img">
-                        {p.image ? <img src={firstImage(p.image)} alt={p.name} className="product-img-element" loading="lazy"/> : '🛍️'}
+                        <ProductImage image={p.image} alt={p.name} className="product-img-element"/>
                       </div>
                       <div className="flash-item-info">
                         <span className="flash-item-name">{p.name}</span>
@@ -3146,7 +3146,7 @@ function App() {
           <button className="icon-btn cart-icon" onClick={() => setScreen('cart')}>🛒{cartCount > 0 && <span className="cart-badge">{cartCount}</span>}</button></header>
         <div className="scroll detail-wrap" key={productId(p)}>
           <div className="detail-img" onClick={() => { const imgs = allImages(p.image); if (imgs.length) setGallery(imgs); }}>
-            {p.image ? <img src={firstImage(p.image)} alt={p.name} className="product-img-element" loading="lazy"/> : <div className="noimg">🛍️</div>}
+            <ProductImage image={p.image} alt={p.name} className="product-img-element" empty={<div className="noimg">🛍️</div>}/>
             {allImages(p.image).length > 1 && <span className="detail-img-hint">📷 {allImages(p.image).length} photos · tap</span>}
           </div>
           <div className="detail-body">
@@ -3236,7 +3236,7 @@ function App() {
         ) : (<>
           <div className="cart-list">{cart.map(i => (
             <div className="cart-row" key={productId(i)}>
-              <div className="cart-thumb">{i.image ? (Array.isArray(i.image) ? <img src={i.image[0]} alt={i.name} loading="lazy" /> : <img src={i.image} alt={i.name} loading="lazy" />) : '🛍️'}</div>
+              <div className="cart-thumb"><ProductImage image={i.image} alt={i.name}/></div>
               <div className="cart-info"><b>{i.name}</b><span className="cart-price">KES {lineTotalFor(i, i.quantity)}{unitLabel(i) ? <small> · KES {i.price}/{unitLabel(i)}</small> : null}</span>
                 {dealSavingsFor(i, i.quantity) > 0 && <span className="cart-deal">🏷️ {t('You save')} KES {dealSavingsFor(i, i.quantity)}</span>}
                 <DateNote p={i} /></div>
@@ -3635,7 +3635,7 @@ function App() {
           return (
             <div className="order-card" key={o._id}>
               <div className="order-top"><b>KES {o.totalPrice}</b><span className="muted">{new Date(o.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' })}</span></div>
-              <div className="order-items">{o.items.map((it, k) => <span key={k}>{it.name} ×{it.quantity}{it.expiredOn ? ` (${t('Expired')} ${dayText(it.expiredOn)})` : ''}</span>)}</div>
+              <div className="order-items">{o.items.map((it, k) => <span key={k}>{it.name} ×{it.quantity}{it.expiredOn ? ` (${clearanceNote(it.expiredOn)})` : ''}</span>)}</div>
               <div className="order-badges">
                 {o.status === 'cancelled' ? (
                   <span className="order-badge red">❌ Cancelled{o.refundDue > 0 ? ` · KES ${o.refundDue} refund due from the shop` : ''}</span>
@@ -3796,7 +3796,7 @@ function App() {
                       <div className="flash-item" key={`deal-flash-${p._id || p.id}`} onClick={() => openProduct(p)}>
                         <span className="flash-badge">-{pct}%</span>
                         <div className="flash-item-img">
-                          {p.image ? <img src={firstImage(p.image)} alt={p.name} className="product-img-element" loading="lazy"/> : '🛍️'}
+                          <ProductImage image={p.image} alt={p.name} className="product-img-element"/>
                         </div>
                         <div className="flash-item-info">
                           <span className="flash-item-name">{p.name}</span>
@@ -3952,11 +3952,11 @@ function App() {
   return null;
 }
 
-// Date line on goods past their date or in the expiry sale.
+// Expiry date line, see dateNote for when it shows.
 function DateNote({ p, big }) {
   const note = dateNote(p);
   if (!note) return null;
-  return <div className={`date-note${isExpired(p) ? ' past' : ''}${big ? ' big' : ''}`}>{note}</div>;
+  return <div className={`date-note${big ? ' big' : ''}`}>{note}</div>;
 }
 
 const ProductCard = React.memo(function ProductCard({ p, left = Infinity, onOpen, onAdd, fav, onFav }) {
@@ -3974,7 +3974,7 @@ const ProductCard = React.memo(function ProductCard({ p, left = Infinity, onOpen
           {fav ? '❤️' : '🤍'}
         </button>
       )}
-      <div className="prod-img">{p.image ? <img src={firstImage(p.image)} alt={p.name} className="product-img-element" loading="lazy"/> : <div className="noimg">🛍️</div>}</div>
+      <div className="prod-img"><ProductImage image={p.image} alt={p.name} className="product-img-element" empty={<div className="noimg">🛍️</div>}/></div>
       <div className="prod-meta"><span className="prod-name">{p.name}</span><span className="prod-price">KES {p.price}</span><DateNote p={p} /></div>
       <button className="prod-add" disabled={soldOut} aria-label={soldOut ? t('Out of stock') : `${t('Add to cart')}: ${p.name}`} onClick={e => { e.stopPropagation(); onAdd(p, 1); }}>+</button>
     </div>

@@ -5,6 +5,7 @@
 const { authenticate, authorize, auditLog } = require('../lib/auth');
 const { col } = require('../lib/db');
 const { getSetting, saveSetting, DEFAULTS } = require('../lib/settings');
+const { safeEqual } = require('../lib/util');
 const { sendPushToStaff } = require('../lib/notifications');
 const { verifyWebhookSignature, VERIFY_TOKEN, whatsappEnabled, isMock, configured, recordStatusUpdate, TEMPLATES } = require('../lib/whatsapp');
 
@@ -18,7 +19,7 @@ module.exports = function register(app) {
     const mode = qs.get('hub.mode');
     const token = qs.get('hub.verify_token');
     const challenge = qs.get('hub.challenge');
-    if (mode === 'subscribe' && VERIFY_TOKEN() && token === VERIFY_TOKEN()) return res.status(200).send(String(challenge || ''));
+    if (mode === 'subscribe' && VERIFY_TOKEN() && safeEqual(token, VERIFY_TOKEN())) return res.status(200).send(String(challenge || ''));
     return res.sendStatus(403);
   });
 

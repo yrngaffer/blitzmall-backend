@@ -6,21 +6,28 @@ const { CUSTOMER_AUTH_ERROR, auditLog, authenticate, authenticateCustomer, autho
 const { requireReauth } = require('../lib/mfa');
 const { col } = require('../lib/db');
 const { couponCheckLimiter, promosLimiter, walletLimiter } = require('../lib/limiters');
-const { LOYALTY_SETTINGS_DEFAULTS, WHEEL_SECTORS, getLoyaltySettings, incPoints, promoDayKey, runPromo, saveLoyaltySettings, spendPoints, tierFromPoints } = require('../lib/loyalty');
-const { sendPushToAll, sendPushToPhone } = require('../lib/notifications');
+const { LOYALTY_SETTINGS_DEFAULTS, WHEEL_SECTORS, getLoyaltySettings, incPoints, promoDayKey, runPromo, saveLoyaltySettings, spendPoints, takeHandPoints, tellOwnerPoints, tierFromPoints } = require('../lib/loyalty');
+const { sendPushToAll, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
 const { announceCoupon } = require('../lib/deals');
-const { couponDiscount, couponProblem } = require('../lib/orders');
+const { couponDiscount, couponProblem, newCouponProblem } = require('../lib/orders');
 const { liveSales } = require('../lib/reports');
 const { cleanPhone, samePhone } = require('../lib/util');
 const { recordWalletTx } = require('../lib/wallet');
 
 // Points turn into wallet cash (5 pts = KES 1), so hand-typed points are money.
-// The owner may award any amount; a manager at most MANAGER_POINTS_CAP per
-// adjustment (~KES 200). Every adjustment is audit-logged.
-const MANAGER_POINTS_CAP = 1000;
-const manualPointsProblem = (req, pts) => (req.user.role !== 'owner' && pts > MANAGER_POINTS_CAP)
-  ? `Managers can add at most ${MANAGER_POINTS_CAP} points at a time — ask the owner for more.` : null;
-const COUPON_TYPES = ['percent', 'fixed', 'free_delivery'];
+// Past the limits in takeHandPoints a manager is refused, and the owner confirms
+// with their password, so a stolen session can't print money. Every adjustment is
+// audit-logged.
+const handPointsLimit = async (req, res, next) => {
+  const pts = parseInt(req.body.points, 10);
+  if (!(pts > 0)) return next(); // nothing given: the route answers, or points are being taken back
+  try {
+    const problem = await takeHandPoints(req.user.userId, pts);
+    if (!problem) return next();
+    if (req.user.role !== 'owner') return res.status(403).json({ error: `${problem} — ask the owner for more.` });
+    return requireReauth(req, res, next);
+  } catch (e) { console.error('handPointsLimit failed:', e.message); res.status(500).json({ error: 'Failed' }); }
+};
 // The loyalty settings the owner may edit, and their sane ranges. Anything else
 // in the request body is ignored (no mass assignment into the settings doc).
 const num = (v, min, max) => { const n = parseFloat(v); return Number.isFinite(n) && n >= min && n <= max ? n : undefined; };
@@ -97,7 +104,7 @@ module.exports = function register(app) {
     }
   });
 
-  app.post('/api/admin/loyalty/add-points', authenticate, authorize('owner', 'manager'), async (req, res) => {
+  app.post('/api/admin/loyalty/add-points', authenticate, authorize('owner', 'manager'), handPointsLimit, async (req, res) => {
     const { phone, points } = req.body;
     if (!phone || !points) return res.status(400).json({ error: 'Phone and points required' });
     try {
@@ -106,8 +113,7 @@ module.exports = function register(app) {
       const cleanPhone = String(phone).replace(/[^0-9]/g, '');
       const pts = Math.max(0, parseInt(points, 10) || 0);
       if (!cleanPhone || !pts) return res.status(400).json({ error: 'Phone and a positive number of points required' });
-      const capProblem = manualPointsProblem(req, pts);
-      if (capProblem) return res.status(403).json({ error: capProblem });
+      tellOwnerPoints(req.user, cleanPhone, pts);
       const existing = await col.loyalty.findOne({ phone: cleanPhone });
       if (existing) {
         // $inc, not read-then-$set, so a points spend landing at the same moment is never undone.
@@ -136,11 +142,9 @@ module.exports = function register(app) {
     if (!code || !type || value === undefined) return res.status(400).json({ error: 'Code, type and value required' });
     const cleanCode = String(code).toUpperCase().trim();
     if (!/^[A-Z0-9_-]{3,30}$/.test(cleanCode)) return res.status(400).json({ error: 'Coupon codes are 3–30 letters, numbers, - or _' });
-    if (!COUPON_TYPES.includes(type)) return res.status(400).json({ error: 'Coupon type must be percent, fixed or free_delivery' });
     const v = parseFloat(value) || 0;
-    if (type !== 'free_delivery' && !(v > 0)) return res.status(400).json({ error: 'Coupon value must be more than 0' });
-    if (type === 'percent' && v > 90) return res.status(400).json({ error: 'Percent coupons are capped at 90%' });
-    if (type === 'fixed' && v > 100000) return res.status(400).json({ error: 'Fixed coupons are capped at KES 100,000' });
+    const problem = newCouponProblem(req.user.role, type, v);
+    if (problem) return res.status(problem.status).json({ error: problem.error });
     const expiry = expiresAt ? new Date(expiresAt) : null;
     const uses = Math.max(0, parseInt(maxUses, 10) || 0);
     try {
@@ -155,6 +159,7 @@ module.exports = function register(app) {
       };
       const r = await col.coupons.insertOne(coupon);
       auditLog(req, 'coupon_created', `Coupon ${cleanCode} (${type} ${v}, max uses ${uses})${coupon.announce ? ', announced' : ''}`);
+      if (req.user.role !== 'owner') sendPushToOwners('🎟️ New coupon', `${req.user.username} made ${cleanCode}: ${type === 'percent' ? `${v}% off` : type === 'fixed' ? `KES ${v} off` : 'free delivery'}${uses ? `, ${uses} uses` : ', unlimited uses'}`);
       if (coupon.announce) announceCoupon({ ...coupon, _id: r.insertedId });
       res.json({ success: true, couponId: r.insertedId });
     } catch (e) { console.error('Failed to create coupon:', e); res.status(500).json({ error: 'Failed to create coupon' }); }
@@ -164,6 +169,11 @@ module.exports = function register(app) {
     try {
       if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid coupon' });
       const set = { active: !!req.body.active };
+      if (set.active && req.user.role !== 'owner') {
+        const c = await col.coupons.findOne({ _id: new ObjectId(req.params.id) });
+        const problem = c && newCouponProblem(req.user.role, c.type, c.value);
+        if (problem) return res.status(problem.status).json({ error: problem.error });
+      }
       if (typeof req.body.announce === 'boolean') set.announce = req.body.announce;
       const r = await col.coupons.updateOne({ _id: new ObjectId(req.params.id) }, { $set: set });
       if (!r.matchedCount) return res.status(404).json({ error: 'Coupon not found' });
@@ -286,12 +296,12 @@ module.exports = function register(app) {
   });
 
   // Manual bonus points OR claw-back (negative points, e.g. removing fraud).
-  app.post('/api/admin/loyalty/manual-points', authenticate, authorize('owner', 'manager'), async (req, res) => {
+  app.post('/api/admin/loyalty/manual-points', authenticate, authorize('owner', 'manager'), handPointsLimit, async (req, res) => {
     const { phone, points, reason } = req.body;
     const cleanPhone = phone ? String(phone).replace(/[^0-9]/g, '') : '';
     const pts = parseInt(points, 10);
     if (!cleanPhone || !pts) return res.status(400).json({ error: 'Phone and points (positive or negative) required' });
-    if (pts > 0) { const capProblem = manualPointsProblem(req, pts); if (capProblem) return res.status(403).json({ error: capProblem }); }
+    if (pts > 0) tellOwnerPoints(req.user, cleanPhone, pts);
     try {
       const existing = await col.loyalty.findOne({ phone: cleanPhone });
       if (!existing && pts < 0) return res.status(404).json({ error: 'No loyalty record to claw back from' });

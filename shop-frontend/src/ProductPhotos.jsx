@@ -23,7 +23,16 @@ const isPhoto = (v) => typeof v === 'string' && /^(https?:|data:)/.test(v);
 const asList = (image) => (Array.isArray(image) ? image : [image]).filter(isPhoto);
 const searchKey = (f) => [f.name, f.barcode, f.category].map(v => String(v || '').trim().toLowerCase()).join('|');
 
-export default function ProductPhotos({ name, barcode, category, image, startedWith, search, onChange }) {
+// The rest of what the form knows. It decides between photos of the same brand,
+// so a change here looks again quietly, without clearing what is on screen.
+const detailsOf = (item) => ({
+  description: String(item.description || '').trim(),
+  supplier: String(item.supplier || '').trim(),
+  price: item.price || item.buyingPrice || '',
+  unit: item.unit || 'pcs'
+});
+
+export default function ProductPhotos({ name, barcode, category, item, image, startedWith, search, onChange }) {
   const [results, setResults] = useState([]);
   const [shown, setShown] = useState({}); // url: 'ok' or 'bad' once the browser has tried it
   const [searching, setSearching] = useState(false);
@@ -31,6 +40,7 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   const turn = useRef(0);      // only the latest search may fill the form
   const autoPick = useRef(''); // the photo the finder chose, until staff choose
   const touched = useRef(false); // staff chose or removed one from these results
+  const retried = useRef(new Set()); // photos that failed to load once
 
   const picked = asList(image);
   const pickedRef = useRef(picked);
@@ -47,6 +57,7 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   const reset = useCallback(() => {
     turn.current += 1;
     touched.current = false;
+    retried.current.clear();
     setResults([]);
     setShown({});
     setSearching(false);
@@ -59,20 +70,35 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
     reset();
   }, [startedWith, reset]);
 
-  const findPhotos = async () => {
-    const query = { name: name.trim(), barcode: barcode.trim(), category: category.trim() };
+  const onlyAuto = () => pickedRef.current.length === 1 && pickedRef.current[0] === autoPick.current;
+
+  const details = detailsOf(item);
+  const detailsKey = JSON.stringify(details);
+
+  const findPhotos = async (quiet) => {
+    const query = { name: name.trim(), barcode: barcode.trim(), category: category.trim(), ...details };
     if (!query.name && !query.barcode) return;
-    reset();
+    if (quiet === true) turn.current += 1;
+    else reset();
     const mine = turn.current;
     setSearching(true);
     try {
       const data = await search(query);
       if (mine !== turn.current) return;
       if (data.error) {
-        setNote(data.error);
+        if (quiet !== true) setNote(data.error);
         return;
       }
       const found = Array.isArray(data.results) ? data.results : [];
+      if (quiet === true) {
+        if (!found.length || touched.current) return;
+        const best = found.find(r => r.match === 'exact');
+        if (onlyAuto() && !(best && best.url === autoPick.current)) {
+          autoPick.current = '';
+          onChange({ image: null, noPhotoSearch: false });
+        }
+      }
+      setNote('');
       setResults(found);
       if (!found.length) setNote('No matching photo found. Scan the barcode, add the brand and size to the name, or upload one.');
     } catch (e) {
@@ -88,10 +114,8 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   // photo staff chose, so opening one to edit can't swap its picture.
   useEffect(() => {
     if (!isPc || key === startKey) return undefined;
-    const current = pickedRef.current;
-    const onlyAuto = current.length === 1 && current[0] === autoPick.current;
-    if (current.length && !onlyAuto) return undefined;
-    if (onlyAuto) {
+    if (pickedRef.current.length && !onlyAuto()) return undefined;
+    if (onlyAuto()) {
       autoPick.current = '';
       onChange({ image: null, noPhotoSearch: false });
     }
@@ -102,6 +126,22 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, startKey]);
+
+  // The description, price or supplier changed after the photos were found.
+  const lastDetails = useRef(detailsKey);
+  useEffect(() => {
+    if (lastDetails.current === detailsKey) return undefined;
+    if (!isPc || key === startKey || !ready || touched.current || (pickedRef.current.length && !onlyAuto())) {
+      lastDetails.current = detailsKey;
+      return undefined;
+    }
+    const t = setTimeout(() => {
+      lastDetails.current = detailsKey;
+      findRef.current(true);
+    }, 1500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailsKey, key, startKey, ready]);
 
   // Pick the best certain match by itself, once it has really loaded.
   useEffect(() => {
@@ -145,11 +185,11 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
   return (
     <div className="blitz-admin-full photo-finder">
       <div className="photo-finder-title">
-        Product photos <span>{isPc ? 'Scan the barcode, or type the brand, flavour and size, then pick the category' : 'Upload a photo'}</span>
+        Product photos <span>{isPc ? 'Scan the barcode, or type the brand, flavour and size, then pick the category. The description and price help too' : 'Upload a photo'}</span>
       </div>
       <div className="photo-finder-buttons">
         {isPc && (
-          <button type="button" className="blitz-admin-btn small" onClick={findPhotos} disabled={searching || (!name.trim() && !barcode.trim())}>
+          <button type="button" className="blitz-admin-btn small" onClick={() => findPhotos()} disabled={searching || (!name.trim() && !barcode.trim())}>
             {searching ? 'Searching…' : '🔍 Find photos online'}
           </button>
         )}
@@ -166,13 +206,18 @@ export default function ProductPhotos({ name, barcode, category, image, startedW
           {tiles.map(r => (
             <button type="button" key={r.url} title={r.title} aria-pressed={picked.includes(r.url)} onClick={() => toggle(r.url)}
               className={`photo-tile${picked.includes(r.url) ? ' on' : ''}`}>
-              <img src={r.url} alt={r.title || 'Product'}
+              <img key={retried.current.has(r.url) ? 'again' : 'first'} src={r.url} alt={r.title || 'Product'}
                 onLoad={e => {
                   const { naturalWidth: w, naturalHeight: h } = e.target;
                   const ok = !r.match || Math.min(w, h) >= MIN_SIDE;
                   setShown(s => ({ ...s, [r.url]: ok ? 'ok' : 'bad' }));
                 }}
-                onError={() => setShown(s => ({ ...s, [r.url]: 'bad' }))} />
+                // a weak connection drops one now and then, so load it once more
+                onError={() => {
+                  const again = !retried.current.has(r.url);
+                  retried.current.add(r.url);
+                  setShown(s => ({ ...s, [r.url]: again ? 'again' : 'bad' }));
+                }} />
               {r.match && <span className={`photo-tile-tag ${r.match}`}>{LABELS[r.match]}</span>}
               {picked.includes(r.url) && <span className="photo-tile-tick">✓</span>}
               {r.source && <small>{r.source}</small>}

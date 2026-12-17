@@ -8,6 +8,8 @@ process.env.MPESA_MOCK_ENABLED = 'true';
 const { app, connectDb, client } = require('../server');
 const { getOwnerToken, customerToken, bearer } = require('./helpers');
 const { applyBundles } = require('../lib/bundles');
+const { col } = require('../lib/db');
+const { idFilter } = require('../lib/util');
 
 let phoneSeq = 0;
 const freshPhone = () => { phoneSeq += 1; return '07' + String((Date.now() + phoneSeq * 7919 + Math.floor(Math.random() * 1e8)) % 1e8).padStart(8, '0'); };
@@ -116,5 +118,32 @@ describe('Bundles end-to-end', () => {
     expect(placed.body.success).toBe(true);
     expect(placed.body.bundleSavings || 0).toBe(0);
     expect(placed.body.totalPrice).toBe(80);
+  });
+
+  it('keeps the combo price when staff confirm the delivery fee', async () => {
+    const a = await addProduct('Rice', 1000);
+    const b = await addProduct('Oil', 1000);
+    await makeBundle({ name: uniq('FeeCombo'), items: [{ productId: a, qty: 1 }, { productId: b, qty: 1 }], priceType: 'fixed', value: 1500 });
+    const phone = freshPhone();
+    const token = await customerToken(request, app, phone);
+    await col.loyalty.updateOne({ phone }, { $set: { phone, points: 0, walletBalance: 200 } }, { upsert: true });
+    const placed = await request(app).post('/api/orders').set(bearer(token)).send({
+      customerName: 'Fee', items: [{ _id: a, quantity: 1 }, { _id: b, quantity: 1 }], paymentMethod: 'delivery', useWallet: true
+    });
+    expect(placed.body.totalPrice).toBe(1300); // 2000 goods - 500 combo - 200 wallet
+    const order = () => col.orders.findOne(idFilter(placed.body.orderId));
+    const setFee = (deliveryFee) => request(app).put('/api/admin/orders/' + placed.body.orderId).set(auth()).send({ deliveryFee });
+
+    await setFee(0);
+    expect((await order()).totalPrice).toBe(1300);
+    await setFee(150);
+    expect((await order()).totalPrice).toBe(1450);
+    const told = await col.notifications_feed.find({ phone }).toArray();
+    expect(told.some(n => /Final amount due: KES 1450\./.test(n.body))).toBe(true);
+
+    // Paid in full, then the same fee saved again: nothing more is owed.
+    await col.orders.updateOne(idFilter(placed.body.orderId), { $set: { amountPaid: 1450, paymentStatus: 'paid' } });
+    await setFee(150);
+    expect(await order()).toMatchObject({ totalPrice: 1450, paymentStatus: 'paid' });
   });
 });

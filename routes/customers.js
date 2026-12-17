@@ -8,7 +8,7 @@ const { approveSignup, ensureReferralCode, shopValue } = require('../lib/custome
 const { col } = require('../lib/db');
 const { reviewLimiter } = require('../lib/limiters');
 const { getLoyaltySettings, incPoints, tierFromPoints } = require('../lib/loyalty');
-const { cleanPhone, samePhone } = require('../lib/util');
+const { cleanPhone, isValidPhone, samePhone } = require('../lib/util');
 
 // Escape a user-typed search string so it is matched literally (never as a regex).
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -180,13 +180,25 @@ module.exports = function register(app) {
       const loyaltyByPhone = {};
       for (const l of loyaltyDocs) loyaltyByPhone[l.phone] = l;
       const now = Date.now();
-      // Walk-in shoppers have points, wallet cash or a lay-by under their number
-      // but no app account. They only show up when searched for.
+      // Walk-in shoppers have points, wallet cash, a lay-by, a debt or old orders
+      // under their number but no app account. They only show up when searched
+      // for, so the owner can let them sign up.
       const digits = cleanPhone(q);
       if (digits.length >= 4) {
         const known = new Set((await col.customers.find({}, { projection: { phone: 1 } }).toArray()).map(c => c.phone));
-        const laybys = await col.layaways.find({ status: { $in: ['active', 'paid'] } }).toArray();
-        const names = new Map(laybys.map(p => [p.phone, p.customerName || '']));
+        const like = { $regex: digits };
+        const [laybys, orders, debts, sales] = await Promise.all([
+          col.layaways.find({ status: { $in: ['active', 'paid'] } }).toArray(),
+          col.orders.find({ customerId: like }, { projection: { customerId: 1, customerName: 1 } }).limit(500).toArray(),
+          col.credit.find({ phone: like }, { projection: { phone: 1, customerName: 1 } }).limit(500).toArray(),
+          col.sales.find({ customerPhone: like }, { projection: { customerPhone: 1 } }).limit(500).toArray()
+        ]);
+        const names = new Map([
+          ...sales.map(s => [s.customerPhone, '']),
+          ...debts.map(c => [c.phone, c.customerName || '']),
+          ...orders.map(o => [o.customerId, o.customerName || '']),
+          ...laybys.map(p => [p.phone, p.customerName || ''])
+        ].filter(([phone]) => isValidPhone(phone))); // not the stand-in names of erased customers
         const held = loyaltyDocs.filter(l => (l.points || 0) > 0 || (l.walletBalance || 0) > 0).map(l => l.phone);
         for (const phone of new Set([...held, ...names.keys()])) {
           if (phone && phone.includes(digits) && !known.has(phone)) customers.push({ phone, name: names.get(phone) || '', walkIn: true });
@@ -285,7 +297,7 @@ module.exports = function register(app) {
       // covers any duplicate customer docs for the same phone.
       await col.customers.updateMany(
         { phone },
-        { $unset: { pinHash: '', lockedUntil: '' }, $set: { failedPinAttempts: 0 }, $inc: { tokenVersion: 1 } }
+        { $unset: { pinHash: '', lockedUntil: '', pinLocks: '', lastPinLockAt: '' }, $set: { failedPinAttempts: 0 }, $inc: { tokenVersion: 1 } }
       );
       auditLog(req, 'customer_pin_reset', `Reset PIN for ${phone} (${cust.name || 'no name'})`);
       res.json({ success: true, message: 'PIN cleared. The customer sets a new PIN with "Forgot PIN" + their security question.' });
@@ -313,7 +325,7 @@ module.exports = function register(app) {
   // The shop owner's own shopping account: labelled "Owner" everywhere and given a
   // one-time 1,000,000-point starter boost (→ Platinum). Only one account carries
   // the label; the boost is paid once per account, so re-clicking can't stack it.
-  app.post('/api/admin/customers/:phone/make-owner', authenticate, authorize('owner'), async (req, res) => {
+  app.post('/api/admin/customers/:phone/make-owner', authenticate, authorize('owner'), requireReauth, async (req, res) => {
     try {
       const phone = cleanPhone(req.params.phone);
       const cust = await col.customers.findOne({ phone });

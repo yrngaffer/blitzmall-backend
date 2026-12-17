@@ -169,7 +169,7 @@ export function SupplierBillsCard({ api, suppliers = [], refreshKey }) {
   const pay = async (bill) => {
     const a = await ask({
       title: `Pay ${bill.supplierName}`,
-      note: `${money(bill.balance)} left on this bill${bill.poNumber ? ` (PO #${bill.poNumber})` : ''}. It also goes into today's expenses.`,
+      note: `${money(bill.balance)} left on this bill${bill.poNumber ? ` (PO #${bill.poNumber})` : ''}. It also shows in Expenses as money paid for stock.`,
       confirm: 'Record payment',
       fields: [
         { name: 'amount', label: 'Amount (KES)', type: 'number', value: String(bill.balance) },

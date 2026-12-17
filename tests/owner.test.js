@@ -30,13 +30,13 @@ describe('owner account (make-owner)', () => {
     const phone = newPhone();
     const { body } = await enroll(phone, 'RedMan');
     const token = await getOwnerToken(request, app);
-    const r = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token));
+    const r = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token)).send(REAUTH);
     expect(r.statusCode).toBe(200);
     expect(r.body.boosted).toBe(true);
     expect(r.body.points).toBe(1000000);
     expect(r.body.tier).toBe('Platinum');
     // Clicking again does not stack another million.
-    const again = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token));
+    const again = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token)).send(REAUTH);
     expect(again.body.boosted).toBe(false);
     expect(again.body.points).toBe(1000000);
     // The customer app sees the label and the points.
@@ -52,7 +52,7 @@ describe('owner account (make-owner)', () => {
 
   it('404s for a number with no account', async () => {
     const token = await getOwnerToken(request, app);
-    expect((await request(app).post(`/api/admin/customers/${newPhone()}/make-owner`).set(bearer(token))).statusCode).toBe(404);
+    expect((await request(app).post(`/api/admin/customers/${newPhone()}/make-owner`).set(bearer(token)).send(REAUTH)).statusCode).toBe(404);
   });
 });
 
@@ -61,7 +61,7 @@ describe('delete one customer', () => {
     const token = await getOwnerToken(request, app);
     const phone = newPhone();
     const session = (await enroll(phone, 'Mark')).body.token;
-    await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token));
+    await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token)).send(REAUTH);
     // Funded account with no way back in: enroll refuses.
     await request(app).post('/api/admin/customers/' + phone + '/reset-pin').set(bearer(token)).send(REAUTH);
     expect((await request(app).post(`/api/admin/customers/${phone}/delete`)).statusCode).toBe(401);
@@ -75,7 +75,7 @@ describe('delete one customer', () => {
 
     const fresh = await enroll(phone, 'RedMan');
     expect(fresh.statusCode).toBe(200);
-    const again = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token));
+    const again = await request(app).post(`/api/admin/customers/${phone}/make-owner`).set(bearer(token)).send(REAUTH);
     expect(again.body.boosted).toBe(true);
     expect(again.body.points).toBe(1000000);
   });
@@ -91,7 +91,7 @@ describe('delete all customers (wipe)', () => {
     const token = await getOwnerToken(request, app);
     const owner = newPhone();
     const ownerSession = (await enroll(owner, 'RedMan')).body.token;
-    await request(app).post(`/api/admin/customers/${owner}/make-owner`).set(bearer(token));
+    await request(app).post(`/api/admin/customers/${owner}/make-owner`).set(bearer(token)).send(REAUTH);
     const shopper = newPhone();
     const shopperSession = (await enroll(shopper)).body.token;
     await request(app).post('/api/admin/loyalty/manual-points').set(bearer(token)).send({ phone: shopper, points: 50, reason: 'test' });

@@ -105,7 +105,7 @@ describe('Staff sessions can be revoked', () => {
   it('deleting a staff account kills their token immediately', async () => {
     const c = await makeCashier();
     expect((await request(app).get('/api/admin/me').set(bearer(c.token))).statusCode).toBe(200);
-    expect((await request(app).delete('/api/admin/users/' + c.id).set(owner())).statusCode).toBe(200);
+    expect((await request(app).delete('/api/admin/users/' + c.id).set(owner()).send(REAUTH)).statusCode).toBe(200);
     const after = await request(app).get('/api/admin/me').set(bearer(c.token));
     expect(after.statusCode).toBe(401);
     expect(after.body.sessionRevoked).toBe(true);

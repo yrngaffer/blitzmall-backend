@@ -1478,7 +1478,6 @@ input, textarea {
 
 /* ===== v0.1.51: stock on the product page ===== */
 .date-note{font-size:.7rem;color:var(--muted);margin-top:2px;}
-.date-note.past{color:#ff9f0a;font-weight:700;}
 .date-note.big{font-size:.85rem;margin-top:6px;}
 .detail-stock{margin-top:6px;font-size:.85rem;font-weight:700;}
 .detail-stock.out{color:#ff453a;}

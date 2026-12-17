@@ -17,11 +17,12 @@ const express = require('express');
 const path = require('path');
 const helmet = require('helmet');
 const cors = require('cors');
-const { signCustomerToken } = require('./lib/auth');
+const { authenticate, signCustomerToken } = require('./lib/auth');
 const { PORT, ROOT } = require('./lib/config');
 const { client, col, connectDatabase } = require('./lib/db');
 const { prepareShop } = require('./lib/seed');
-const { globalLimiter } = require('./lib/limiters');
+const { globalLimiter, photoLimiter } = require('./lib/limiters');
+const { servePhoto } = require('./lib/photos');
 const { LOYALTY_SETTINGS_DEFAULTS, SCRATCH_OUTCOMES, WHEEL_SECTORS, customerTier, earnPoints, getLoyaltySettings, issueVoucher, moneyPrizeUnlocked, pickWeighted, promoDayKey, reversePoints, tierFromPoints } = require('./lib/loyalty');
 const { MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, getMpesaToken, verifyMpesaRequest } = require('./lib/mpesa');
 const { LOW_STOCK_THRESHOLD, notifyPaymentConfirmed, notifyStaffAlerts, parseServiceAccount, sendPushToStaffUser } = require('./lib/notifications');
@@ -31,6 +32,7 @@ const { trustProxy } = require('./lib/proxies');
 const { orderProfit } = require('./lib/reports');
 const { runDueJobs } = require('./lib/scheduler');
 const { remindOverdueDebts } = require('./lib/credit');
+const { stripUnsafeKeys } = require('./lib/util');
 
 const app = express();
 app.set('trust proxy', trustProxy);
@@ -92,16 +94,24 @@ app.use(cors((req, cb) => cb(null, {
 app.use('/updates', express.static(path.join(ROOT, 'shop-frontend/ota')));
 // Serve React frontend
 app.use(express.static(path.join(ROOT, 'shop-frontend/build')));
+// Product photos. Like the files above, they don't use up the shop Wi-Fi's
+// shared request budget (globalLimiter): one scroll can show 50 of them.
+app.get('/photos/:id/:file', photoLimiter, servePhoto);
+
+// The overall limit runs before any request body is read, so a flood of big
+// uploads is turned away without costing the server the work of reading them.
+app.use(globalLimiter);
 
 // Request bodies: 1 MB everywhere (a 100-line order or till sale is ~20 KB),
 // except the staff routes that upload product/banner photos as base64 data
-// URLs — those get 15 MB, enough for one full-size phone photo. A body parsed
-// by the first parser is skipped by the second.
+// URLs — those get 15 MB, enough for one full-size phone photo, and are only read
+// once the sender has proved they are staff. A body parsed by the first parser
+// is skipped by the second.
 const PHOTO_UPLOAD_ROUTES = ['/api/admin/products', '/api/admin/banners'];
 // Keep the raw request bytes so the WhatsApp webhook can verify Meta's
 // X-Hub-Signature-256 (the HMAC is over the exact body Meta sent).
 const keepRaw = (req, res, buf) => { req.rawBody = buf; };
-app.use(PHOTO_UPLOAD_ROUTES, express.json({ limit: '15mb', verify: keepRaw }));
+app.use(PHOTO_UPLOAD_ROUTES, authenticate, express.json({ limit: '15mb', verify: keepRaw }));
 app.use(express.json({ limit: '1mb', verify: keepRaw }));
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'That upload is too large.' });
@@ -113,30 +123,18 @@ app.use((err, req, res, next) => {
 // body actually exists when it is cleaned. Strips dangerous keys ($-prefixed
 // or containing ".") from request data in place, and re-pins a sanitized
 // req.query via defineProperty (assignment to req.query throws in Express 5).
-function stripKeys(obj, depth = 0) {
-  if (!obj || typeof obj !== 'object' || depth > 6) return obj;
-  for (const key of Object.keys(obj)) {
-    if (key.startsWith('$') || key.includes('.')) {
-      delete obj[key];
-    } else {
-      stripKeys(obj[key], depth + 1);
-    }
-  }
-  return obj;
-}
 app.use((req, res, next) => {
-  try { if (req.body) stripKeys(req.body); } catch (e) {}
-  try { if (req.params) stripKeys(req.params); } catch (e) {}
+  try { if (req.body) stripUnsafeKeys(req.body); } catch (e) {}
+  try { if (req.params) stripUnsafeKeys(req.params); } catch (e) {}
   try {
     const q = req.query;
     if (q && typeof q === 'object') {
-      stripKeys(q);
+      stripUnsafeKeys(q);
       Object.defineProperty(req, 'query', { value: q, writable: true, configurable: true, enumerable: true });
     }
   } catch (e) {}
   next();
 });
-app.use(globalLimiter);
 // API answers carry personal and financial data: never let a browser, proxy or
 // shared PC keep a copy (the apps always ask the server fresh).
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });

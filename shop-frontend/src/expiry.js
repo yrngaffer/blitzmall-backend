@@ -12,10 +12,18 @@ export const isExpired = (p, now = new Date()) => {
 // '18 Dec 2026'
 export const dayText = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' });
 
-// The date line shoppers see: always once goods are past their date, and on
-// goods in the expiry sale before that. '' for everything else.
+// Same week as the "expiring soon" list in HQ.
+const CLOSE_DAYS = 7;
+const isClose = (p, now = new Date()) => dayKey(p.expiryDate) <= dayKey(now.getTime() + CLOSE_DAYS * 86400000);
+
+export const clearanceNote = (d) => `${t('Clearance')} · ${t('Expiry date')} ${dayText(d)}`;
+
+// The date line shoppers see. Goods with time left show their date. Close to it,
+// or in the expiry sale, nothing is said. Goods past their date always
+// show it, as a clearance item.
 export const dateNote = (p) => {
-  if (isExpired(p)) return `${t('Expired')} ${dayText(p.expiryDate)}`;
-  if (p && p.expirySale && p.expiryDate) return `${t('Best before')} ${dayText(p.expiryDate)}`;
-  return '';
+  if (!p || !p.expiryDate || isNaN(new Date(p.expiryDate))) return '';
+  if (isExpired(p)) return clearanceNote(p.expiryDate);
+  if (p.expirySale || isClose(p)) return '';
+  return `${t('Expiry date')} ${dayText(p.expiryDate)}`;
 };

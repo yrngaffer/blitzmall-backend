@@ -49,7 +49,8 @@ contextBridge.exposeInMainWorld('blitzDesktop', {
   // Does Windows let our pop-ups through? 'on', 'off' (every app) or 'app-off'.
   notificationStatus: () => ipcRenderer.invoke('notif:status'),
   openNotificationSettings: () => ipcRenderer.invoke('notif:openSettings'),
-  // Add stock: product photos for { name, barcode, category }, best first.
+  // Add stock: product photos for { name, barcode, category, description,
+  // supplier, price, unit }, best first.
   findPhotos: (query) => ipcRenderer.invoke('photos:find', query),
   // Toast clicked → callback({ tab }) ('orders' | 'inventory' | 'deliveries').
   // Returns an unsubscribe function.

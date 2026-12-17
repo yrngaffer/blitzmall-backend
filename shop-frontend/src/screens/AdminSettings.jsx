@@ -22,7 +22,7 @@ export default function AdminSettings({ ctx }) {
 
   // ----- account & security -----
   const [pwOpen, setPwOpen] = useState(false);
-  const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
+  const [pw, setPw] = useState({ current: '', next: '', confirm: '', code: '' });
   const [pwMsg, setPwMsg] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
   const [confirm, setConfirm] = useState(null);
@@ -108,20 +108,26 @@ export default function AdminSettings({ ctx }) {
     setWalletBusy(false);
   };
 
+  // The server also says so (mfaRequired), in case the status didn't load.
+  const [pwAskCode, setPwAskCode] = useState(false);
+  const pwNeedsCode = pwAskCode || !!(mfa && mfa.enabled);
+  const pwReady = pw.current && pw.next && (!pwNeedsCode || pw.code.trim());
   const changePassword = async () => {
     setPwMsg('');
     if (pw.next.length < 8) { setPwMsg('New password must be at least 8 characters.'); return; }
     if (pw.next !== pw.confirm) { setPwMsg('The new passwords do not match.'); return; }
     setPwBusy(true);
     try {
-      const r = await authPost(API_URL + '/admin/me/password', { currentPassword: pw.current, newPassword: pw.next });
+      const r = await authPost(API_URL + '/admin/me/password', { currentPassword: pw.current, newPassword: pw.next, ...(pwNeedsCode ? { mfaCode: pw.code.trim() } : {}) });
       const d = await r.json().catch(() => ({}));
       if (d.success && d.token) {
         onTokenRefreshed(d.token);
-        setPw({ current: '', next: '', confirm: '' });
+        setPw({ current: '', next: '', confirm: '', code: '' });
         setPwOpen(false);
         setPwMsg('✅ ' + (d.message || 'Password changed.'));
       } else {
+        if (d.mfaRequired) setPwAskCode(true);
+        setPw(p => ({ ...p, code: '' })); // each code works once
         setPwMsg('❌ ' + (d.error || 'Could not change the password.'));
       }
     } catch (e) { setPwMsg('❌ Network error — try again.'); }
@@ -325,7 +331,7 @@ export default function AdminSettings({ ctx }) {
 
   const platform = updater() ? 'Windows desktop app' : isNative() ? 'Android app' : 'Web browser';
 
-  const pwEnter = enterTo(() => { if (!pwBusy && pw.current && pw.next) changePassword(); });
+  const pwEnter = enterTo(() => { if (!pwBusy && pwReady) changePassword(); });
 
   return (
     <div className="ui-page" style={{ maxWidth: 820 }}>
@@ -337,7 +343,8 @@ export default function AdminSettings({ ctx }) {
             <div className="ui-field"><label>Current password</label><input type="password" autoFocus autoComplete="current-password" value={pw.current} onChange={e => setPw(p => ({ ...p, current: e.target.value }))} onKeyDown={pwEnter} /></div>
             <div className="ui-field"><label>New password</label><input type="password" autoComplete="new-password" value={pw.next} onChange={e => setPw(p => ({ ...p, next: e.target.value }))} onKeyDown={pwEnter} /></div>
             <div className="ui-field"><label>Repeat new password</label><input type="password" autoComplete="new-password" value={pw.confirm} onChange={e => setPw(p => ({ ...p, confirm: e.target.value }))} onKeyDown={pwEnter} /></div>
-            <SettingsRow label="" right={<PillButton onClick={changePassword} disabled={pwBusy || !pw.current || !pw.next}>{pwBusy ? 'Saving…' : 'Save new password'}</PillButton>} />
+            {pwNeedsCode && <div className="ui-field"><label>Authenticator code (or a recovery code)</label><input type="text" autoComplete="one-time-code" placeholder="123456" value={pw.code} onChange={e => setPw(p => ({ ...p, code: e.target.value }))} onKeyDown={pwEnter} /></div>}
+            <SettingsRow label="" right={<PillButton onClick={changePassword} disabled={pwBusy || !pwReady}>{pwBusy ? 'Saving…' : 'Save new password'}</PillButton>} />
           </>
         )}
         {pwMsg && <SettingsRow label={pwMsg} />}

@@ -8,6 +8,7 @@ import { LabelsCard, ClockButton, TimesheetCard, ZReportCard, ShiftZReportButton
 import { VisitorsTab } from './AdminVisitors';
 import { lineTotalFor, dealSavingsFor, qtyStepOf, snapQty, formatQty, isLoose } from './pricing';
 import ProductPhotos from './ProductPhotos';
+import ProductImage from './ProductImage';
 import AdminSettings from './screens/AdminSettings';
 import { useReauth } from './components/SettingsKit';
 import { getPushToken, onPushTap, sendRegistration, sendUnregister, lastPushToken, registeredToken, registeredAt } from './push';
@@ -116,6 +117,8 @@ const AddStockForm = React.memo(({ initialForm, editingId, categories, setShowCa
   React.useEffect(() => { setForm(initialForm || BLANK); }, [initialForm]);
 
   const setPhotos = React.useCallback((change) => setForm(s => ({ ...s, ...change })), []);
+  const supplier = (suppliers || []).find(s => s._id === form.supplierId);
+  const photoItem = { ...form, supplier: supplier ? supplier.name : '' };
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -171,6 +174,7 @@ const AddStockForm = React.memo(({ initialForm, editingId, categories, setShowCa
         name={form.name}
         barcode={form.barcode}
         category={form.category}
+        item={photoItem}
         image={form.image}
         startedWith={initialForm}
         search={searchPhotos}
@@ -673,7 +677,7 @@ function Admin({ onExit }) {
   const withBranch = (url) => activeBranchId ? url + (url.includes('?') ? '&' : '?') + 'branchId=' + activeBranchId : url;
   const asArray = (d) => (Array.isArray(d) ? d : []);
   // lite: after a sale only stock/prices change — fetch the list without its
-  // ~2 MB of photos and keep the photos already on screen.
+  // photo links and keep the ones already on screen.
   const loadProducts = async ({ lite = false } = {}) => {
     try {
       if (lite && user) {
@@ -692,7 +696,7 @@ function Admin({ onExit }) {
       const data = user ? await authGetIfChanged(url) : await (await fetch(url)).json();
       if (data === null) return; // unchanged (304)
       setProducts(asArray(data));
-      cacheProducts(asArray(data)); // cache for offline use (without inline photos)
+      cacheProducts(asArray(data)); // cache for offline use
     } catch (e) {
       console.error(e);
       etagsRef.current = {}; // the offline copy has no inline photos — next load must be a full one
@@ -1023,7 +1027,19 @@ const loadStockTransfers = async () => {
       else alert(d.error || 'Failed to create user');
     } catch (e) { console.error(e); alert('Network error'); }
   };
-  const delUser = async (id) => { if (!window.confirm('Delete this user? They are signed out of every device immediately.')) return; try { const r = await authDelete(API_URL + '/admin/users/' + id); const d = await r.json(); if (!d.success) alert(d.error || 'Failed to delete user'); loadUsers(); } catch (e) { console.error(e); } };
+  const delUser = async (id) => {
+    try {
+      const out = await askReauth({
+        title: 'Delete this user?',
+        message: 'They are signed out of every device immediately.',
+        confirmLabel: 'Delete user',
+        run: (creds) => authDelete(API_URL + '/admin/users/' + id, creds)
+      });
+      if (!out) return;
+      if (!out.data.success) alert(out.data.error || 'Failed to delete user');
+      loadUsers();
+    } catch (e) { console.error(e); alert('Network error'); }
+  };
   // Lost phone: turn off a manager's two-step sign-in so they can set it up again.
   const resetUserMfa = async (u) => {
     try {
@@ -1072,8 +1088,13 @@ const loadStockTransfers = async () => {
   const applyManualPoints = async () => {
     if (!manualPhone.trim() || manualAmt === '') return;
     try {
-      const r = await authPost(API_URL + '/admin/loyalty/manual-points', { phone: manualPhone.trim(), points: parseInt(manualAmt, 10), reason: manualReason.trim() });
-      const d = await r.json();
+      const send = (creds) => authPost(API_URL + '/admin/loyalty/manual-points', { phone: manualPhone.trim(), points: parseInt(manualAmt, 10), reason: manualReason.trim(), ...creds });
+      let d = await (await send()).json();
+      if (d.reauthRequired) { // a big amount: the owner confirms it's really them
+        const out = await askReauth({ title: `Give ${manualAmt} points?`, message: 'This is more than the usual limit for points given by hand.', confirmLabel: 'Give points', run: send });
+        if (!out) return;
+        d = out.data;
+      }
       if (d.success) { alert('✅ Points adjusted — balance is now ' + d.points + ' pts'); setManualPhone(''); setManualAmt(''); setManualReason(''); loadLoyaltyMembers(); loadLoyaltyStats(); } else alert(d.error || 'Failed');
     } catch (e) { console.error(e); alert('Failed'); }
   };
@@ -1782,7 +1803,7 @@ const loadStockTransfers = async () => {
                 const margin = (p.price||0)-(p.buyingPrice||0);
                 return (
                   <div className="blitz-admin-item" key={p._id}>
-                    <div className="blitz-admin-thumb">{p.image ? (Array.isArray(p.image) ? <img src={p.image[0]} alt={p.name} loading="lazy"/> : <img src={p.image} alt={p.name} loading="lazy"/>) : "🛍️"}</div>
+                    <div className="blitz-admin-thumb"><ProductImage image={p.image} alt={p.name}/></div>
                     <div className="blitz-admin-item-main">
                       <div className="blitz-admin-item-top">
                         <b>{p.name}</b>
@@ -2941,7 +2962,7 @@ ${shopFooter()}
               )}
               <button className="blitz-admin-btn small" type="submit" style={{gridColumn:'1 / -1'}}>➕ Add Pricing Rule</button>
             </form>
-            {newRuleForm.type === 'expiry' && <p className="blitz-admin-muted" style={{margin:'-8px 0 14px',fontSize:'.76rem'}}>Days before: -1 is only for goods past their date, 0 starts the sale on the expiry day, 7 starts it a week earlier. It stays on after the date until you turn it off. Customers see the date on these goods.</p>}
+            {newRuleForm.type === 'expiry' && <p className="blitz-admin-muted" style={{margin:'-8px 0 14px',fontSize:'.76rem'}}>Days before: -1 is only for goods past their date, 0 starts the sale on the expiry day, 7 starts it a week earlier. It stays on after the date until you turn it off. Customers are not told why goods are on offer, but goods past their date show it.</p>}
 
             {pricingRules.length === 0 ? <p className="blitz-admin-empty sm">No active pricing rules</p> : (
               <div className="blitz-admin-list">
@@ -3206,7 +3227,7 @@ ${shopFooter()}
               <div className="rec-cards">
                 <div className="rec-card"><span>Revenue</span><b>{money(P.revenue)}</b><small>{P.count} sales</small></div>
                 <div className="rec-card"><span>Profit</span><b className="green">{money(P.profit)}</b><small>before expenses</small></div>
-                <div className="rec-card"><span>Expenses</span><b className="red">{money(P.expenses)}</b><small>{periodLabel[period].toLowerCase()}</small></div>
+                <div className="rec-card"><span>Expenses</span><b className="red">{money(P.expenses)}</b><small>{periodLabel[period].toLowerCase()}{P.stockPaid > 0 ? ` · plus ${money(P.stockPaid)} paid for stock` : ''}</small></div>
                 <div className="rec-card big"><span>Net profit</span><b className={P.net>=0?"green":"red"}>{money(P.net)}</b><small>profit − expenses</small></div>
               </div>
               {/* === CHARTS === */}
@@ -3412,7 +3433,7 @@ ${shopFooter()}
 
       {safeTab === "expenses" && (
         <div className="blitz-admin-body"><div className="blitz-admin-row-between"><h2>Expenses</h2><button className="blitz-admin-btn small" onClick={exportExpensesExcel}>📊 Excel</button></div>
-          {summary?.summary?.today && <div className="exp-summary">Today: <b className="red">{money(summary.summary.today.expenses)}</b> · This month: <b className="red">{money(summary.summary.month?.expenses || 0)}</b></div>}
+          {summary?.summary?.today && <div className="exp-summary">Today: <b className="red">{money(summary.summary.today.expenses)}</b> · This month: <b className="red">{money(summary.summary.month?.expenses || 0)}</b>{summary.summary.month?.stockPaid > 0 && <div className="blitz-admin-muted">Paid for stock this month: {money(summary.summary.month.stockPaid)}. This doesn't lower net profit, because the cost comes off when the goods sell.</div>}</div>}
           <form className="exp-form" onSubmit={addExpense}><input value={expDesc} onChange={e => setExpDesc(e.target.value)} placeholder="What for? e.g. Transport, Rent" required /><input type="number" step="0.01" value={expAmount} onChange={e => setExpAmount(e.target.value)} placeholder="Amount KES" required /><button className="blitz-admin-btn small" type="submit">Add</button></form>
           {expenses.length === 0 ? <p className="blitz-admin-empty">No expenses yet.</p> : <div className="blitz-admin-list">{expenses.map(x => <div className="exp-row" key={x._id}><div><b>{x.description}</b><span className="blitz-admin-muted"> · {new Date(x.createdAt).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' })}</span></div><div className="exp-right"><b className="red">{money(x.amount)}</b><button className="pos-void" onClick={() => delExpense(x._id)}>delete</button></div></div>)}</div>}
         </div>

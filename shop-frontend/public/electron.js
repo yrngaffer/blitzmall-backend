@@ -3,6 +3,10 @@ const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 
+// Some internet lines have a broken IPv6 route: the shops on it never answer the
+// photo finder, while the same shops on IPv4 answer in under a second.
+require('dns').setDefaultResultOrder('ipv4first');
+
 // Set the application name and App User Model ID for proper Windows taskbar grouping and branding
 app.name = "BlitzMall";
 if (process.platform === 'win32') {
@@ -626,8 +630,7 @@ app.whenReady().then(() => {
     .find(dir => fs.existsSync(path.join(dir, 'photoFinder.js')));
   ipcMain.handle('photos:find', async (_evt, query) => {
     try {
-      const { name, barcode, category } = query || {};
-      return await require(path.join(finderDir, 'photoFinder.js')).findProductPhotos(name, barcode, category);
+      return await require(path.join(finderDir, 'photoFinder.js')).findProductPhotos(query || {});
     } catch (e) {
       console.warn('Photo search on this PC failed:', e.message);
       return [];

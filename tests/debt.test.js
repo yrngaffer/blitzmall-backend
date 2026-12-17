@@ -90,13 +90,13 @@ describe('Debt repayment from wallet', () => {
   it('only ever pays the signed-in customer\'s own debt', async () => {
     const mine = freshPhone(), theirs = freshPhone();
     const myToken = await customerToken(request, app, mine);
+    const theirToken = await customerToken(request, app, theirs);
     await addDebt(mine, 300);
     await addDebt(theirs, 400);
     await setWallet(mine, 1000);
     const r = await request(app).post('/api/customer/credit/pay-wallet').set(bearer(myToken)).send({ amount: 1000 });
     expect(r.body.paid).toBe(300); // capped to my own debt, not mine+theirs
     // The other customer's debt is untouched.
-    const theirToken = await customerToken(request, app, theirs);
     expect(await outstanding(theirToken)).toBe(400);
   });
 

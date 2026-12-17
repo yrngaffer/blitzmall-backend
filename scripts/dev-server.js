@@ -99,6 +99,26 @@ const toDoc = (item, ObjectId) => {
   return doc;
 };
 
+// The live list only links to its uploaded photos. Download each one and store it
+// on the product, as HQ does, so the local shop never loads photos from the live one.
+async function withStoredPhotos(products) {
+  const live = new URL(LIVE_API).origin + '/photos/';
+  const store = async (src) => {
+    if (typeof src !== 'string' || !src.startsWith(live)) return src;
+    try {
+      const r = await fetch(src, { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) return null;
+      return `data:${r.headers.get('content-type')};base64,${Buffer.from(await r.arrayBuffer()).toString('base64')}`;
+    } catch (e) { return null; }
+  };
+  const out = [];
+  for (const p of products) {
+    const photos = await Promise.all([].concat(p.image || []).map(store));
+    out.push({ ...p, image: photos.filter(Boolean) });
+  }
+  return out;
+}
+
 // First run: copy the live public catalogue into an empty dev database (works
 // the same on MongoDB and on the JSON-file fallback).
 async function seedCatalogue(db, ObjectId) {
@@ -111,7 +131,7 @@ async function seedCatalogue(db, ObjectId) {
       fetchJson(`${LIVE_API}/banners`).catch(() => []),
     ]);
     if (Array.isArray(liveProducts) && liveProducts.length) {
-      await products.insertMany(liveProducts.map(p => toDoc(p, ObjectId)));
+      await products.insertMany((await withStoredPhotos(liveProducts)).map(p => toDoc(p, ObjectId)));
     }
     const banners = db.collection('banners');
     if (Array.isArray(liveBanners) && liveBanners.length && await banners.countDocuments() === 0) {

@@ -4,8 +4,8 @@ const { authenticate, requirePermission, auditLog, branchFilter } = require('../
 const { col } = require('../lib/db');
 const { productCache } = require('../lib/cache');
 const { reversePoints } = require('../lib/loyalty');
-const { scheduleAlertSweep, sendPushToPhone } = require('../lib/notifications');
-const { creditNoteFor } = require('../lib/etims');
+const { scheduleAlertSweep, sendPushToOwners, sendPushToPhone } = require('../lib/notifications');
+const { creditNoteForReturn } = require('../lib/etims');
 const { cleanPhone, idFilter } = require('../lib/util');
 const { moveWallet, round2 } = require('../lib/wallet');
 const { REFUND_METHODS, RETURN_WINDOW_DAYS, planReturn, pointsToReverse, ensureCard } = require('../lib/returns');
@@ -72,7 +72,7 @@ module.exports = function register(app) {
           total: round2(Math.max(0, (sale.total || 0) - plan.refund)),
           profit: round2((sale.profit || 0) - plan.profit),
           returnedTotal: round2((sale.returnedTotal || 0) + plan.refund),
-          fullyReturned: plan.fullyReturned, lastReturnAt: new Date()
+          fullyReturned: plan.fullyReturned, returnsCredited: true, lastReturnAt: new Date()
         } }
       );
       if (!claim.matchedCount) return res.status(409).json({ error: 'Someone else just returned goods from this sale — reload and try again' });
@@ -105,9 +105,15 @@ module.exports = function register(app) {
         const pts = pointsToReverse(sale, plan.refund);
         if (pts > 0) await reversePoints(sale.customerPhone, plan.refund, pts);
       }
-      if (plan.fullyReturned) creditNoteFor('sale', sale._id);
+      // Takes the tax on these goods back. Part-returns made before each return got
+      // its own credit note (no returnsCredited mark) are covered by this one too.
+      const credited = seq === 0 || sale.returnsCredited === true;
+      const back = (it) => Number(it.returnedQty) || 0;
+      creditNoteForReturn(sale._id, r.insertedId, plan.itemsAfter.map((it, index) => ({ index, before: credited ? back(sale.items[index]) : 0, after: back(it) })));
       const what = plan.lines.map(l => `${l.qty} × ${l.name}`).join(', ').slice(0, 200);
       auditLog(req, 'sale_return', `Receipt ${doc.receipt}: returned ${what} — KES ${plan.refund} by ${refundMethod}${restock ? '' : ' (not restocked)'}. Reason: ${reason}`);
+      // Like a void: the owner hears about every refund they didn't give themselves.
+      if (req.user.role !== 'owner') sendPushToOwners('↩️ Goods returned', `KES ${plan.refund} given back by ${req.user.username} (${refundMethod === 'wallet' ? `wallet of ${phone}` : refundMethod}), receipt ${doc.receipt}`);
       let message = `KES ${plan.refund} added to the customer's wallet.`;
       if (refundMethod === 'mpesa') message = `Send KES ${plan.refund} back to the customer on M-Pesa.`;
       if (refundMethod === 'cash') message = `Give the customer KES ${plan.refund} from the drawer.`;

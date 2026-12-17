@@ -8,10 +8,10 @@ const OFFLINE_EVENT = 'bm_offline_sync';
 
 // ===== PRODUCT CACHE =====
 
-// Photos stored as base64 data URLs are ~2 MB for the whole shop: writing
-// that to localStorage on every refresh froze the window, and two such copies
-// crowd its ~5 MB quota (sign-in tokens live there too). The offline copy
-// keeps names, prices and stock; photos that are web links stay.
+// Photos arrive as links, which the offline copy keeps. An older server sends
+// them as base64 data URLs, ~2 MB for the whole shop: writing that to
+// localStorage on every refresh froze the window, and two such copies crowd its
+// ~5 MB quota (sign-in tokens live there too), so those are left out.
 export const withoutInlinePhotos = (products) => (Array.isArray(products) ? products : []).map(p => {
   if (!p || !p.image) return p;
   const all = Array.isArray(p.image) ? p.image : [p.image];

@@ -8,7 +8,7 @@
 // customer from the admin — never read their PIN. The account always lives under
 // the phone number, so a reset never loses wallet money, points or orders.
 const { authenticateCustomer, signCustomerToken } = require('../lib/auth');
-const { clearSignupApproval, createCustomerAccount, ensureReferralCode, shopValue } = require('../lib/customers');
+const { accountPhone, clearSignupApproval, createCustomerAccount, ensureReferralCode, shopValue } = require('../lib/customers');
 const { WEAK_PIN_ERROR, checkSecret, hashSecret, isValidPin, isWeakPin, lockedMessage, normalizeAnswer, triesLeftText } = require('../lib/customerAuth');
 const { col } = require('../lib/db');
 const { phoneCheckLimiter, recoverLimiter, signInLimiter, signUpLimiter } = require('../lib/limiters');
@@ -20,8 +20,9 @@ module.exports = function register(app) {
   // screen (enter your PIN vs create one). Returns no secrets.
   app.post('/api/auth/check', phoneCheckLimiter, async (req, res) => {
     try {
-      const phone = cleanPhone(req.body.phone);
-      if (!isValidPhone(phone)) return res.status(400).json({ error: 'Valid phone number required' });
+      const typed = cleanPhone(req.body.phone);
+      if (!isValidPhone(typed)) return res.status(400).json({ error: 'Valid phone number required' });
+      const phone = await accountPhone(typed); // 07…, +254… and 7… are one person
       // Only what the sign-in UI needs to pick a screen — never the name (an
       // unauthenticated PII leak + an oracle for targeting money-holding accounts).
       // hasRecovery routes a PIN-less-but-existing account (e.g. after an owner
@@ -43,8 +44,9 @@ module.exports = function register(app) {
   app.post('/api/auth/enroll', signUpLimiter, async (req, res) => {
     const { phone, name, pin, securityQuestion, securityAnswer, referralCode } = req.body;
     try {
-      const phoneClean = cleanPhone(phone);
+      let phoneClean = cleanPhone(phone);
       if (!isValidPhone(phoneClean)) return res.status(400).json({ error: 'Valid phone number required' });
+      phoneClean = await accountPhone(phoneClean);
       if (!String(name || '').trim()) return res.status(400).json({ error: 'Your name is required' });
       if (!isValidPin(pin)) return res.status(400).json({ error: 'PIN must be 4 to 6 digits' });
       if (isWeakPin(pin, phoneClean)) return res.status(400).json({ error: WEAK_PIN_ERROR, weakPin: true });
@@ -66,7 +68,7 @@ module.exports = function register(app) {
         return res.status(409).json({ error: 'This account already exists — use "Forgot PIN" to set a new PIN with your security question.', needsRecovery: true });
       }
       // A number that already has something here — an old account with orders, or a
-      // walk-in shopper whose points, wallet cash or lay-by came from the till —
+      // walk-in shopper whose points, wallet cash, lay-by or debt came from the till —
       // can't be proven over the phone now that SMS is gone. Only the shop owner
       // may let it sign up (HQ → Customers), or a stranger could claim its money.
       const existing = await col.customers.findOne({ phone: phoneClean });
@@ -74,7 +76,7 @@ module.exports = function register(app) {
       if (((existing && existing.orderCount) || held.hasValue) && !held.signupApproved) {
         return res.status(409).json({ error: existing
           ? 'This number already has an account with activity — please contact the shop to restore access.'
-          : 'This number already has points or money at the shop. To keep them safe, ask the shop to allow your sign-up, then try again.', needsOwner: true });
+          : 'This number already has points, money or past orders at the shop. To keep them safe, ask the shop to allow your sign-up, then try again.', needsOwner: true });
       }
       // Creates the account (new) or refreshes a brand-new/empty one. Referral
       // bonuses are credited later, on the referred account's first delivered order.
@@ -108,13 +110,13 @@ module.exports = function register(app) {
   app.post('/api/auth/login', signInLimiter, async (req, res) => {
     const { phone, pin } = req.body;
     try {
-      const phoneClean = cleanPhone(phone);
+      let phoneClean = cleanPhone(phone);
       if (!isValidPhone(phoneClean) || !isValidPin(pin)) return res.status(400).json({ error: 'Enter your phone number and PIN' });
+      phoneClean = await accountPhone(phoneClean);
       const cust = await col.customers.findOne({ phone: phoneClean });
       if (!cust || !cust.pinHash) return res.status(404).json({ error: 'No PIN set for this number — create one.', needsEnroll: true });
       const r = await checkSecret(cust, pin, cust.pinHash);
-      if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
-      if (r.locked) return res.status(429).json({ error: 'Too many wrong tries — PIN locked for 15 minutes. Use "Forgot PIN" or ask the shop to reset it.', locked: true, retryAfterSec: r.retryAfterSec });
+      if (r.refused || r.locked) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
       if (!r.ok) return res.status(401).json({ error: `Wrong PIN. ${triesLeftText(r)}`, attemptsLeft: r.attemptsLeft });
       await col.customers.updateOne({ phone: phoneClean }, { $set: { lastLoginAt: new Date() } });
       const referralCode = await ensureReferralCode(cust);
@@ -126,9 +128,9 @@ module.exports = function register(app) {
   // Forgot PIN — step 1: fetch the account's security question to answer.
   app.post('/api/auth/recover', recoverLimiter, async (req, res) => {
     try {
-      const phone = cleanPhone(req.body.phone);
-      if (!isValidPhone(phone)) return res.status(400).json({ error: 'Valid phone number required' });
-      const cust = await col.customers.findOne({ phone });
+      const typed = cleanPhone(req.body.phone);
+      if (!isValidPhone(typed)) return res.status(400).json({ error: 'Valid phone number required' });
+      const cust = await col.customers.findOne({ phone: await accountPhone(typed) });
       if (!cust || !cust.securityQuestion) {
         return res.status(404).json({ error: 'No recovery question is set for this number. Please contact the shop to recover your account.' });
       }
@@ -143,15 +145,15 @@ module.exports = function register(app) {
   app.post('/api/auth/reset', recoverLimiter, async (req, res) => {
     const { phone, securityAnswer, newPin } = req.body;
     try {
-      const phoneClean = cleanPhone(phone);
+      let phoneClean = cleanPhone(phone);
       if (!isValidPhone(phoneClean)) return res.status(400).json({ error: 'Valid phone number required' });
+      phoneClean = await accountPhone(phoneClean);
       if (!isValidPin(newPin)) return res.status(400).json({ error: 'New PIN must be 4 to 6 digits' });
       if (isWeakPin(newPin, phoneClean)) return res.status(400).json({ error: WEAK_PIN_ERROR, weakPin: true });
       const cust = await col.customers.findOne({ phone: phoneClean });
       if (!cust || !cust.securityAnswerHash) return res.status(404).json({ error: 'No recovery is set for this number. Please contact the shop.' });
       const r = await checkSecret(cust, normalizeAnswer(securityAnswer), cust.securityAnswerHash);
-      if (r.refused) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
-      if (r.locked) return res.status(429).json({ error: 'Too many wrong answers — locked for 15 minutes. Please contact the shop to recover your account.', locked: true, retryAfterSec: r.retryAfterSec });
+      if (r.refused || r.locked) return res.status(429).json({ error: lockedMessage(r), locked: true, retryAfterSec: r.retryAfterSec });
       if (!r.ok) return res.status(401).json({ error: `Wrong answer. ${triesLeftText(r)}`, attemptsLeft: r.attemptsLeft });
       const pinHash = await hashSecret(newPin);
       await col.customers.updateMany(

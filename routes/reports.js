@@ -5,7 +5,7 @@ const { requireReauth } = require('../lib/mfa');
 const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
 const { isExpired, isExpiringSoon } = require('../lib/expiry');
-const { costMap, generatePredictions, keptQty, liveSales, orderProfit } = require('../lib/reports');
+const { costMap, generatePredictions, keptQty, liveSales, orderProfit, splitExpenses } = require('../lib/reports');
 
 module.exports = function register(app) {
   app.get('/api/admin/summary', authenticate, async (req, res) => {
@@ -39,8 +39,8 @@ module.exports = function register(app) {
           if (o.paymentMethod === 'mpesa') mpesa += c(o.totalPrice);
           else cash += c(o.totalPrice);
         }
-        let exp = 0; for (const e of expenses) if (inP(e.createdAt, start)) exp += c(e.amount);
-        return { revenue: fromCents(revenue), profit: fromCents(profit), expenses: fromCents(exp), net: fromCents(profit - exp), cash: fromCents(cash), mpesa: fromCents(mpesa), airtel: fromCents(airtel), count };
+        const exp = splitExpenses(expenses.filter(e => inP(e.createdAt, start)));
+        return { revenue: fromCents(revenue), profit: fromCents(profit), expenses: exp.expenses, stockPaid: exp.stockPaid, net: fromCents(profit - c(exp.expenses)), cash: fromCents(cash), mpesa: fromCents(mpesa), airtel: fromCents(airtel), count };
       };
       const summary = {}; for (const k in periods) summary[k] = calc(periods[k]);
       const tally = {};

@@ -5,6 +5,7 @@ const { productCache } = require('../lib/cache');
 const { IS_TEST } = require('../lib/config');
 const { col } = require('../lib/db');
 const { isMobileUA, upgradeImagesForClient } = require('../lib/images');
+const { linkPhotos, storedPhotos, withFullLinks, withPhotoLinks } = require('../lib/photos');
 const { findPhotoLater, findProductPhotos } = require('../lib/photoFinder');
 const { searchImagesLimiter } = require('../lib/limiters');
 const { scheduleAlertSweep, sendPushToAll } = require('../lib/notifications');
@@ -53,12 +54,12 @@ module.exports = function register(app) {
       let priced = productCache.get(cacheKey);
       if (!priced) {
         const list = await col.products.find().toArray();
-        priced = (await withRatings(await applyPricingRules(list))).map(publicProduct);
+        priced = withPhotoLinks((await withRatings(await applyPricingRules(list))).map(publicProduct));
         productCache.set(cacheKey, priced);
       }
       // 4K image upgrade happens PER REQUEST (after cache) so phone customers
       // keep the stored URLs while PC/desktop-web customers see full-res photos.
-      res.json(upgradeImagesForClient(priced, isMobileUA(req.headers['user-agent'])));
+      res.json(upgradeImagesForClient(withFullLinks(req, priced), isMobileUA(req.headers['user-agent'])));
     } catch (e) {
       console.error('Failed to fetch products:', e);
       res.status(500).json({ error: 'Failed to fetch products' });
@@ -71,11 +72,11 @@ module.exports = function register(app) {
       // imageTag: a short fingerprint of the photo(s), so HQ can tell whether
       // the photo it already holds is still current.
       const priced = (await applyPricingRules(list)).map(p => ({ ...p, imageTag: imageTag(p.image) }));
-      // ?lite=1 — no photos (base64 photos are ~2 MB for the whole shop): HQ
-      // refreshes stock and prices after every sale and keeps the photos it
-      // already has, re-downloading only when an imageTag changed.
+      // ?lite=1 — no photos: HQ refreshes stock and prices after every sale and
+      // keeps the photo links it already has, asking again only when an imageTag
+      // changed.
       if (req.query.lite === '1') return sendJsonCached(req, res, priced.map(({ image, ...p }) => p));
-      sendJsonCached(req, res, upgradeImagesForClient(priced, isMobileUA(req.headers['user-agent'])));
+      sendJsonCached(req, res, upgradeImagesForClient(linkPhotos(req, priced), isMobileUA(req.headers['user-agent'])));
     } catch (e) {
       console.error('Failed to fetch products:', e);
       res.status(500).json({ error: 'Failed to fetch products' });
@@ -86,13 +87,13 @@ module.exports = function register(app) {
   app.post('/api/products/search-images', authenticate, searchImagesLimiter, async (req, res) => {
     const name = String(req.body.name || '').trim();
     const barcode = String(req.body.barcode || '').trim();
-    const category = String(req.body.category || '').trim();
+    const { category, description, supplier, price, unit } = req.body;
     // Only the PC searches. Phones upload a photo instead.
     if (isMobileUA(req.headers['user-agent'])) return res.status(403).json({ error: 'Photo search works on the PC only. Please upload a photo.', images: [], results: [] });
     if (!name && !barcode) return res.status(400).json({ error: 'Product name or barcode required', images: [], results: [] });
 
     try {
-      const results = await findProductPhotos(name, barcode, category);
+      const results = await findProductPhotos({ name, barcode, category, description, supplier, price, unit });
       // Apps from before 0.1.72 only read images and select every one of them,
       // so they get nothing but certain matches.
       const images = results.filter(r => r.match === 'exact').slice(0, 3).map(r => r.url);
@@ -112,7 +113,7 @@ module.exports = function register(app) {
       const product = {
         name: String(name).trim().slice(0, 120), category: String(category || '').trim().slice(0, 60) || 'Other', barcode: String(barcode || '').trim().slice(0, 64),
         buyingPrice: parseFloat(buyingPrice) || 0, price: parseFloat(price) || 0, stock: Math.max(0, Math.round((parseFloat(stock) || 0) * 100) / 100),
-        description: String(description || '').slice(0, 2000), image: image || null,
+        description: String(description || '').slice(0, 2000), image: (await storedPhotos(image)) || null,
         expiryDate: expiryDate ? new Date(expiryDate) : null,
         branchId: branchId || req.user.branchId || null,
         ...extraProductFields(req.body),
@@ -125,7 +126,7 @@ module.exports = function register(app) {
       scheduleAlertSweep(); // a product added with 0 / low stock should alert immediately
       const hasImage = Array.isArray(product.image) ? product.image.length > 0 : !!product.image;
       if (!hasImage && !req.body.noPhotoSearch && !IS_TEST && !isMobileUA(req.headers['user-agent'])) {
-        findPhotoLater(product.name, product.barcode, product.category, async (found) => {
+        findPhotoLater(product, async (found) => {
           // not if staff added one, or renamed the item, in the meantime
           const saved = await col.products.updateOne({ _id: result.insertedId, name: product.name, image: product.image }, { $set: { image: found } });
           if (saved.modifiedCount) productCache.del('all_products');
@@ -151,7 +152,7 @@ module.exports = function register(app) {
       if (stock !== undefined) u.stock = Math.max(0, Math.round((parseFloat(stock) || 0) * 100) / 100);
       if (description !== undefined) u.description = String(description || '').slice(0, 2000);
       if (u.price !== undefined && !(u.price >= 0 && u.price <= 10000000)) return res.status(400).json({ error: 'Enter a valid selling price' });
-      if (image !== undefined) u.image = image;
+      if (image !== undefined) u.image = await storedPhotos(image, before);
       if (expiryDate !== undefined) u.expiryDate = expiryDate ? new Date(expiryDate) : null;
       Object.assign(u, extraProductFields(req.body));
       const r = await col.products.updateOne({ _id: new ObjectId(req.params.productId) }, { $set: u });

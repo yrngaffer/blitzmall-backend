@@ -9,6 +9,8 @@ const { col } = require('../lib/db');
 const { getOwnerToken, bearer, REAUTH } = require('./helpers');
 const { buildRestockSuggestions, autoDraftPurchaseOrders, saveAutoRestockSettings } = require('../lib/restock');
 const { daysToDue, supplierTotals } = require('../lib/supplierBills');
+const { buildDailyReport, reportText } = require('../lib/dailyReport');
+const { generateAdminAiResponse } = require('../lib/ai');
 const { minutesInRange, summarise, closeForgottenClockOuts } = require('../lib/timeClock');
 const { byMethod } = require('../lib/zReport');
 
@@ -75,6 +77,50 @@ describe('Supplier bills', () => {
     await request(app).post(`/api/admin/purchase-orders/${po.body.purchaseOrder._id}/receive`).set(auth()).send({ recordExpense: true });
     const exp = (await col.expenses.find({}).toArray()).find(e => e.purchaseOrderId === String(po.body.purchaseOrder._id));
     expect(exp.amount).toBe(80);
+  });
+
+  // The cost of goods comes off profit when they sell, so paying the supplier
+  // must not come off net a second time.
+  it('paying for stock shows as money out but never lowers net profit', async () => {
+    const today = async () => (await request(app).get('/api/admin/summary').set(auth())).body.summary.today;
+    const before = await today();
+    const dayBefore = await buildDailyReport();
+    const sid = await supplier();
+    const pid = await product({ stock: 0 });
+    const order = async (payment) => {
+      const po = await request(app).post('/api/admin/purchase-orders').set(auth()).send({ supplierId: sid, items: [{ productId: pid, qty: 10, unitCost: 70 }] });
+      return (await request(app).post(`/api/admin/purchase-orders/${po.body.purchaseOrder._id}/receive`).set(auth()).send({ payment, method: 'cash' })).body;
+    };
+    await order('paid'); // 700 on delivery
+    const { billId } = await order('credit');
+    expect((await request(app).post(`/api/admin/supplier-bills/${billId}/pay`).set(auth()).send({ amount: 300, method: 'mpesa' })).body.success).toBe(true);
+
+    const paid = await today();
+    expect(paid.stockPaid - before.stockPaid).toBeCloseTo(1000, 2);
+    expect(paid.expenses).toBeCloseTo(before.expenses, 2);
+    expect(paid.net).toBeCloseTo(before.net, 2);
+
+    // selling 2 of them takes their cost off once: 2 × (100 − 70)
+    expect((await request(app).post('/api/admin/sales').set(auth()).send({ items: [{ productId: pid, name: 'x', price: 100, qty: 2 }], paymentMethod: 'cash', amountGiven: 200 })).body.success).toBe(true);
+    expect((await today()).net - before.net).toBeCloseTo(60, 2);
+
+    // rent does come off net
+    await request(app).post('/api/admin/expenses').set(auth()).send({ description: 'Rent', amount: 50 });
+    const after = await today();
+    expect(after.expenses - before.expenses).toBeCloseTo(50, 2);
+    expect(after.net - before.net).toBeCloseTo(10, 2);
+    expect(after.net).toBeCloseTo(after.profit - after.expenses, 2);
+
+    const day = await buildDailyReport();
+    expect(day.stockPaid - dayBefore.stockPaid).toBeCloseTo(1000, 2);
+    expect(day.net - dayBefore.net).toBeCloseTo(10, 2);
+    expect(reportText(day)).toContain('Paid for stock: KES');
+
+    const money = (n) => 'KES ' + Math.round(n).toLocaleString();
+    const said = await generateAdminAiResponse({ type: 'expenses' }, 'expenses', null, 'Test');
+    expect(said).toContain('Today: ' + money(after.expenses));
+    expect(said).toContain('Paid for stock (not taken off net): ' + money(after.stockPaid) + ' today');
+    expect(said).not.toContain('Supplier payment');
   });
 
   it('totals put overdue suppliers first', () => {
@@ -239,9 +285,9 @@ describe('Z-report', () => {
     await request(app).post(`/api/admin/sales/${sale.body.saleId}/returns`).set(auth()).send({ items: [{ index: 0, qty: 1 }], refundMethod: 'cash', reason: 'wrong item' });
     const after = (await request(app).get('/api/admin/z-report').set(auth())).body;
     expect(after.sales.count - before.sales.count).toBe(2);
-    expect(after.sales.methods.cash - before.sales.methods.cash).toBe(400);
-    expect(after.sales.methods.mpesa - before.sales.methods.mpesa).toBe(200);
-    expect(after.sales.refundsByMethod.cash - before.sales.refundsByMethod.cash).toBe(200);
+    expect(after.sales.methods.cash - before.sales.methods.cash).toBeCloseTo(400, 2);
+    expect(after.sales.methods.mpesa - before.sales.methods.mpesa).toBeCloseTo(200, 2);
+    expect(after.sales.refundsByMethod.cash - before.sales.refundsByMethod.cash).toBeCloseTo(200, 2);
     expect(typeof after.profit).toBe('number');
     expect(after.text).toMatch(/Z-report/);
   });

@@ -5,6 +5,7 @@
 //  • App shell / page loads  -> network-first (latest build on reopen, cache if offline)
 //  • API GET requests        -> network-first (fresh data, last-known data if offline)
 //  • Hashed JS/CSS/images     -> stale-while-revalidate (served instantly, refreshed in bg)
+//  • Product photos           -> downloaded once, then kept on the device
 //
 // A short network timeout means slow/low-end connections fall back to cache
 // quickly instead of hanging on a blank screen.
@@ -66,6 +67,10 @@ const BUILD = 'blitzmall-v' + new Date().toISOString().slice(0, 10); // daily ca
 const SHELL = BUILD + '-shell';
 const ASSETS = BUILD + '-assets';
 const API_CACHE = BUILD + '-api';
+// Not dated like the others: a photo's link changes when the photo does, so a
+// kept copy never goes out of date and shouldn't be downloaded again each day.
+const PHOTOS = 'blitzmall-photos';
+const MAX_PHOTOS = 600;
 const SHELL_URLS = ['/', '/index.html', '/manifest.json'];
 const NET_TIMEOUT = 3500; // ms before falling back to cache on a slow network
 
@@ -78,7 +83,7 @@ self.addEventListener('install', (e) => {
 
 // Activate: drop any caches from previous builds, then take control immediately.
 self.addEventListener('activate', (e) => {
-  const keep = [SHELL, ASSETS, API_CACHE];
+  const keep = [SHELL, ASSETS, API_CACHE, PHOTOS];
   e.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => !keep.includes(k)).map((k) => caches.delete(k))))
@@ -117,12 +122,33 @@ const staleWhileRevalidate = (request, cacheName) =>
     return cached || network;
   });
 
+// Product photos: the kept copy if there is one, otherwise download and keep it.
+const keptPhoto = async (request) => {
+  const cache = await caches.open(PHOTOS).catch(() => null); // storage full or blocked
+  const kept = cache && await cache.match(request);
+  if (kept) return kept;
+  const res = await fetch(request);
+  // A redirect means this link is old and points at the product's new photo.
+  if (cache && res.ok && !res.redirected) {
+    cache.put(request, res.clone()).then(async () => {
+      const keys = await cache.keys(); // oldest first
+      await Promise.all(keys.slice(0, Math.max(0, keys.length - MAX_PHOTOS)).map((k) => cache.delete(k)));
+    }).catch(() => {});
+  }
+  return res;
+};
+
 self.addEventListener('fetch', (e) => {
   const { request } = e;
   if (request.method !== 'GET') return;
 
   let url;
   try { url = new URL(request.url); } catch (_) { return; }
+
+  if (url.origin === self.location.origin && url.pathname.startsWith('/photos/')) {
+    e.respondWith(keptPhoto(request));
+    return;
+  }
 
   // API: always go to the live server first, fall back to the last response.
   if (url.pathname.includes('/api/')) {

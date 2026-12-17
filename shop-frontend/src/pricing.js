@@ -74,9 +74,9 @@ export function applyBundles(lines, bundles, now = new Date()) {
     if (!(sets > 0) || !Number.isFinite(sets)) continue;
     const perSet = items.reduce((s, it) => s + (priceOf.get(it.productId) || 0) * it.qty, 0);
     if (!(perSet > 0)) continue;
-    const savePerSet = b.priceType === 'fixed'
+    const savePerSet = Math.min(round2(perSet * 0.9), b.priceType === 'fixed' // never more than 90% off
       ? Math.max(0, round2(perSet - Math.max(0, parseFloat(b.value) || 0)))
-      : round2(perSet * Math.min(100, Math.max(0, parseFloat(b.value) || 0)) / 100);
+      : round2(perSet * Math.max(0, parseFloat(b.value) || 0) / 100));
     if (!(savePerSet > 0)) continue;
     for (const it of items) avail.set(it.productId, (avail.get(it.productId) || 0) - it.qty * sets);
     bundleSavings = round2(bundleSavings + savePerSet * sets);

@@ -931,8 +931,14 @@ export function CustomersTab({ api }) {
   };
 
   const makeOwner = async (phone, name) => {
-    if (!window.confirm(`Make ${name || phone} YOUR owner account?\n\nIt gets the 👑 Owner label and a one-time 1,000,000-point starter boost (Platinum). Any other account labelled Owner loses the label.`)) return;
-    const d = await json(await api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/make-owner', {}));
+    const out = await api.askReauth({
+      title: `Make ${name || phone} YOUR owner account?`,
+      message: 'It gets the 👑 Owner label and a one-time 1,000,000-point starter boost (Platinum). Any other account labelled Owner loses the label.',
+      confirmLabel: 'Make owner account',
+      run: (creds) => api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/make-owner', creds)
+    });
+    if (!out) return;
+    const d = out.data;
     if (!d.success) { alert(d.error || 'Failed'); return; }
     alert(`👑 Done — ${d.boosted ? '1,000,000 points added. ' : ''}Balance ${Number(d.points).toLocaleString('en-KE')} pts (${d.tier}).`);
     openDetail(phone); load(q.trim());
@@ -941,14 +947,14 @@ export function CustomersTab({ api }) {
   const deleteOne = async (phone, name) => {
     const out = await api.askReauth({
       title: `Delete ${name || phone}'s account?`,
-      message: 'Their points, wallet, AI chats, baskets and vouchers are removed (a backup copy is kept). Orders stay. The number can then sign up fresh.',
+      message: 'Their points, wallet, AI chats, baskets and vouchers are removed (a backup copy is kept). Orders stay. If the number has old orders, debts or receipts, it can only sign up again when you allow it here.',
       confirmLabel: 'Delete account',
       run: (creds) => api.authPost(api.API_URL + '/admin/customers/' + encodeURIComponent(phone) + '/delete', creds)
     });
     if (!out) return;
     const d = out.data;
     if (!d.success) { alert(d.error || 'Failed'); return; }
-    alert('✅ Account deleted. The number can now sign up again.');
+    alert('✅ Account deleted.');
     setSelected(null); setDetail(null); load(q.trim());
   };
 
