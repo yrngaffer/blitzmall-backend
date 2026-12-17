@@ -69,6 +69,19 @@ describe('Ringing up a sale against a till payment', () => {
     expect(again.statusCode).toBe(409);
   });
 
+  it('takes the change given out of the cash the drawer should hold', async () => {
+    const shift = (step, body) => request(app).post('/api/admin/shifts/' + step).set(owner()).send(body);
+    await shift('end', { closingCash: 0 }); // one left open by another test
+    expect((await shift('start', { startingCash: 1000 })).body.success).toBe(true);
+    const pid = await createProduct(450);
+    const code = freshCode();
+    await report(code, 500);
+    const sale = await request(app).post('/api/admin/sales').set(owner()).send({ items: saleItems(pid, 450), paymentMethod: 'mpesa', tillCode: code });
+    expect(sale.body.change).toBe(50);
+    const end = await shift('end', { closingCash: 950 });
+    expect(end.body.summary).toMatchObject({ mpesaSales: 450, mpesaChange: 50, expectedCash: 950, difference: 0 });
+  });
+
   it('refuses a payment smaller than the sale and leaves it unused', async () => {
     const pid = await createProduct(300);
     const code = freshCode();

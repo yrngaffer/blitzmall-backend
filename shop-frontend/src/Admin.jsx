@@ -2896,6 +2896,7 @@ ${shopFooter()}
               <div style={{display:'flex',justifyContent:'space-between'}}><span>Cash Sales:</span><b>KES {shiftSummary.cashSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               <div style={{display:'flex',justifyContent:'space-between'}}><span>M-Pesa Sales:</span><b>KES {shiftSummary.mpesaSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>
               {shiftSummary.airtelSales > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Airtel Money Sales:</span><b>KES {shiftSummary.airtelSales.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}</b></div>}
+              {shiftSummary.mpesaChange > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Change Given on M-Pesa:</span><b>− KES {shiftSummary.mpesaChange.toLocaleString('en-KE')}</b></div>}
               {shiftSummary.cashRefunds > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Cash Refunds Paid Out:</span><b>− KES {shiftSummary.cashRefunds.toLocaleString('en-KE')}</b></div>}
               {shiftSummary.layawayCashIn > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Lipa Mdogo Cash In:</span><b>KES {shiftSummary.layawayCashIn.toLocaleString('en-KE')}</b></div>}
               {shiftSummary.layawayCashOut > 0 && <div style={{display:'flex',justifyContent:'space-between'}}><span>Lipa Mdogo Refunds:</span><b>− KES {shiftSummary.layawayCashOut.toLocaleString('en-KE')}</b></div>}

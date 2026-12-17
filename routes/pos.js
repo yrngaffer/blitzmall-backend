@@ -254,9 +254,12 @@ module.exports = function register(app) {
       // Airtel Money lands on the shop's phone, not in the drawer.
       const airtelSalesTotal = sumMoney(salesList, sale => sale.paymentMethod === 'airtel' ? taken(sale) : 0);
 
+      // Paid the till more than the sale: the change came out of the drawer.
+      const mpesaChange = sumMoney(salesList, sale => sale.paymentMethod === 'mpesa' ? sale.change : 0);
+
       // cash refunds and lay-by cash in/out during this shift
       const { cashRefunds, layawayCashIn, layawayCashOut } = await shiftCashMovements(active.cashierId, active.startTime, new Date());
-      const expectedCash = subMoney(addMoney(active.startingCash, cashSalesTotal, layawayCashIn), addMoney(cashRefunds, layawayCashOut));
+      const expectedCash = subMoney(addMoney(active.startingCash, cashSalesTotal, layawayCashIn), addMoney(cashRefunds, layawayCashOut, mpesaChange));
       const difference = subMoney(parseFloat(closingCash) || 0, expectedCash);
 
       await col.shifts.updateOne(
@@ -270,7 +273,7 @@ module.exports = function register(app) {
             mpesaSales: mpesaSalesTotal,
             airtelSales: airtelSalesTotal,
             salesCount: salesList.length,
-            cashRefunds, layawayCashIn, layawayCashOut,
+            cashRefunds, layawayCashIn, layawayCashOut, mpesaChange,
             difference,
             status: 'closed'
           }
@@ -301,7 +304,7 @@ module.exports = function register(app) {
           closingCash: parseFloat(closingCash),
           difference,
           salesCount: salesList.length,
-          cashRefunds, layawayCashIn, layawayCashOut,
+          cashRefunds, layawayCashIn, layawayCashOut, mpesaChange,
           shiftId: active._id
         }
       });

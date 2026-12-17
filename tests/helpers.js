@@ -17,14 +17,16 @@ async function getOwnerToken(request, app) {
 // already enrolled in an earlier run we fall back to logging in with the same
 // test PIN. Tokens are cached per phone so repeated sign-ins are cheap.
 const TEST_PIN = '2846';
+// The app refuses a PIN that is the end of the phone number, and test numbers are random.
+const pinFor = (phone) => (String(phone).endsWith(TEST_PIN) ? '2847' : TEST_PIN);
 const customerTokens = new Map();
 async function customerToken(request, app, phone, name = 'Test Shopper', extra = {}) {
   if (customerTokens.has(phone)) return customerTokens.get(phone);
   let r = await request(app).post('/api/auth/enroll').send({
-    phone, name, pin: TEST_PIN, securityQuestion: 'Test question?', securityAnswer: 'test', ...extra
+    phone, name, pin: pinFor(phone), securityQuestion: 'Test question?', securityAnswer: 'test', ...extra
   });
   if (!(r.body && r.body.token)) {
-    r = await request(app).post('/api/auth/login').send({ phone, pin: TEST_PIN });
+    r = await request(app).post('/api/auth/login').send({ phone, pin: pinFor(phone) });
   }
   if (!r.body || !r.body.token) throw new Error('Sign-in failed for ' + phone + ': ' + JSON.stringify(r.body));
   customerTokens.set(phone, r.body.token);

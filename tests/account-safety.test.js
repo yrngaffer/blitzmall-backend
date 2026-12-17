@@ -76,6 +76,21 @@ describe('Till payment codes', () => {
     expect(staff.body).toMatchObject({ success: true, paymentStatus: 'paid' });
   });
 
+  it('nor can it after the goods were returned', async () => {
+    for (const [price, qty] of [[734, 1], [858, 2]]) {
+      const phone = freshPhone();
+      const order = await placeOrder(phone, price);
+      const code = await pay(order.totalPrice);
+      const half = order.totalPrice / 2;
+      const pid = await createProduct(half);
+      const sale = await post('/api/admin/sales', { items: [{ productId: pid, name: 'x', price: half, qty: 2 }], paymentMethod: 'mpesa' }, owner());
+      const back = await post(`/api/admin/sales/${sale.body.saleId}/returns`, { items: [{ index: 0, qty }], refundMethod: 'cash', reason: 'damaged' }, owner());
+      expect(back.body.success).toBe(true);
+      expect((await claim(phone, order.orderId, code)).statusCode).toBe(409);
+      expect((await col.db.collection('mpesa_c2b').findOne({ _id: code })).claimed).toBe(false);
+    }
+  });
+
   it('nor can the M-Pesa part of a split sale, or a lay-by instalment typed in by hand', async () => {
     const phone = freshPhone();
     const order = await placeOrder(phone, 377);
