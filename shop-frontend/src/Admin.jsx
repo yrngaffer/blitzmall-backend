@@ -1755,8 +1755,8 @@ const loadStockTransfers = async () => {
   const stockTag = (s) => { if (s === undefined || s === null) return null; if (s <= 0) return React.createElement('span', {className:'tag out'}, 'Out'); if (s < 2) return React.createElement('span', {className:'tag low'}, 'Low: ' + s); return React.createElement('span', {className:'tag ok'}, s + ' left'); };
   const expiryTag = (d) => {
     if (!d) return null;
-    const now = new Date(); const exp = new Date(d); const diff = exp - now;
-    if (diff < 0) return React.createElement('span', {className:'tag out'}, 'Expired ' + fmt(d));
+    const diff = new Date(d) - new Date();
+    if (isExpired({ expiryDate: d })) return React.createElement('span', {className:'tag out'}, 'Expired ' + fmt(d));
     if (diff < 7*86400000) return React.createElement('span', {className:'tag low'}, 'Exp soon ' + fmt(d));
     return React.createElement('span', {className:'tag ok'}, 'Exp ' + fmt(d));
   };

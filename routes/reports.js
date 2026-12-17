@@ -4,6 +4,7 @@ const { addMoney, mulMoney, subMoney, toCents, fromCents } = require('../lib/mon
 const { requireReauth } = require('../lib/mfa');
 const { productCache } = require('../lib/cache');
 const { col } = require('../lib/db');
+const { isExpired, isExpiringSoon } = require('../lib/expiry');
 const { costMap, generatePredictions, keptQty, liveSales, orderProfit } = require('../lib/reports');
 
 module.exports = function register(app) {
@@ -51,9 +52,8 @@ module.exports = function register(app) {
       const best = Object.entries(tally).map(([name, qty]) => ({ name, qty })).sort((a, b) => b.qty - a.qty).slice(0, 6);
       const low = products.filter(p => p.stock !== undefined && p.stock > 0 && p.stock < 2).map(p => ({ name: p.name, stock: p.stock }));
       const out = products.filter(p => p.stock !== undefined && p.stock <= 0).map(p => ({ name: p.name }));
-      const soon = new Date(now.getTime() + 7 * 86400000);
-      const expiringSoon = products.filter(p => p.expiryDate && new Date(p.expiryDate) >= now && new Date(p.expiryDate) <= soon).map(p => ({ name: p.name, expiryDate: p.expiryDate }));
-      const expired = products.filter(p => p.expiryDate && new Date(p.expiryDate) < now).map(p => ({ name: p.name, expiryDate: p.expiryDate }));
+      const expiringSoon = products.filter(p => isExpiringSoon(p, now)).map(p => ({ name: p.name, expiryDate: p.expiryDate }));
+      const expired = products.filter(p => isExpired(p, now)).map(p => ({ name: p.name, expiryDate: p.expiryDate }));
       // Predictions: AI-powered insights
       const predictions = generatePredictions(sales, orders.filter(o => o.status !== 'cancelled'), products, tally);
       // Every signed-in staff member gets the stock alerts (the till's out-of-stock

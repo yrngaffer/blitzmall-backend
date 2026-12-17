@@ -190,3 +190,18 @@ it('the shopping assistant never sends the cost price', async () => {
   expect(r.body.action.product.price).toBe(200);
   expect(r.body.action.product).not.toHaveProperty('buyingPrice');
 });
+
+it('HQ lists goods as expired only once their last day is over', async () => {
+  const past = await add({ name: 'ES-Past', expiryDate: inDays(-1) });
+  const today = await add({ name: 'ES-Today', expiryDate: inDays(0) });
+  const week = await add({ name: 'ES-Week', expiryDate: inDays(7) });
+  const later = await add({ name: 'ES-Later', expiryDate: inDays(8) });
+  const r = (await request(app).get('/api/admin/summary').set(auth())).body;
+  const names = (list) => list.map(p => p.name).filter(n => [past, today, week, later].some(x => x.name === n)).sort();
+  expect(names(r.expired)).toEqual([past.name]);
+  expect(names(r.expiringSoon)).toEqual([today.name, week.name].sort());
+
+  const chat = await request(app).post('/api/admin/ai/chat').set(auth()).send({ message: 'which goods expire soon' });
+  expect(chat.body.response).toContain(today.name);
+  expect(chat.body.response).not.toContain(past.name);
+});
