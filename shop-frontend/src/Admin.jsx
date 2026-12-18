@@ -290,7 +290,11 @@ function Admin({ onExit }) {
   const [flashSaleProduct, setFlashSaleProduct] = useState(null);
   const [flashSaleDiscountInput, setFlashSaleDiscountInput] = useState('30');
   const [flashSaleDurationInput, setFlashSaleDurationInput] = useState('24');
-  const [products, setProducts] = useState([]);
+  // The list saved on this device shows straight away. The server can take a
+  // minute to wake up, and the fresh list replaces this one when it answers.
+  const [products, setProducts] = useState(() => getCachedProducts());
+  const [productsLoaded, setProductsLoaded] = useState(false);
+  const productsRetry = useRef({ timer: null, wait: 0 });
   const [showLabels, setShowLabels] = useState(false);
   const [orders, setOrders] = useState([]);
   const [form, setForm] = useState(BLANK);
@@ -679,32 +683,55 @@ function Admin({ onExit }) {
   // lite: after a sale only stock/prices change — fetch the list without its
   // photo links and keep the ones already on screen.
   const loadProducts = async ({ lite = false } = {}) => {
+    const loaded = () => {
+      setProductsLoaded(true);
+      clearTimeout(productsRetry.current.timer);
+      productsRetry.current = { timer: null, wait: 0 };
+    };
     try {
       if (lite && user) {
         const fresh = await authGetIfChanged(withBranch(API_URL + '/admin/products?lite=1'));
         if (fresh === null) return; // nothing changed
+        if (!Array.isArray(fresh)) throw new Error('Stock list not loaded: ' + ((fresh && fresh.error) || 'bad answer'));
         const held = new Map(products.map(p => [String(p._id), p]));
         // A photo we don't hold yet, or one changed on another device → full reload.
         if (asArray(fresh).some(p => p.imageTag && (held.get(String(p._id)) || {}).imageTag !== p.imageTag)) return loadProducts();
         const merged = asArray(fresh).map(p => (p.imageTag ? { ...p, image: held.get(String(p._id)).image } : p));
         setProducts(merged);
         cacheProducts(merged);
+        loaded();
         return;
       }
       // Use authenticated endpoint with branch filter when logged in, fall back to public
       const url = user ? withBranch(API_URL + '/admin/products') : API_URL + '/products';
       const data = user ? await authGetIfChanged(url) : await (await fetch(url)).json();
-      if (data === null) return; // unchanged (304)
-      setProducts(asArray(data));
-      cacheProducts(asArray(data)); // cache for offline use
+      if (data === null) return loaded(); // unchanged (304)
+      // An error answer (server busy, waking up) must not empty the list.
+      if (!Array.isArray(data)) throw new Error('Stock list not loaded: ' + ((data && data.error) || 'bad answer'));
+      setProducts(data);
+      cacheProducts(data); // cache for offline use
+      loaded();
     } catch (e) {
       console.error(e);
       etagsRef.current = {}; // the offline copy has no inline photos — next load must be a full one
-      const cached = getCachedProducts();
-      if (cached.length > 0) setProducts(cached);
-      else setProducts([]);
+      // keep what is on screen, or the saved copy
+      setProducts(cur => (cur.length ? cur : getCachedProducts()));
+      // try again by itself: 3s, 6s, 12s… then every 30s until the server answers
+      if (user && !productsRetry.current.timer) {
+        const wait = Math.min(30000, (productsRetry.current.wait || 1500) * 2);
+        productsRetry.current = {
+          wait,
+          timer: setTimeout(() => {
+            productsRetry.current.timer = null;
+            loadProductsRef.current();
+          }, wait)
+        };
+      }
     }
   };
+  const loadProductsRef = useRef(loadProducts);
+  loadProductsRef.current = loadProducts;
+  useEffect(() => () => clearTimeout(productsRetry.current.timer), []);
   const loadCategories = async () => {
     let localCats = [];
     try { localCats = JSON.parse(localStorage.getItem('blitz_custom_categories') || '[]'); } catch(e){}
@@ -1787,7 +1814,7 @@ const loadStockTransfers = async () => {
   const invActions = useRef({});
   invActions.current = { editProduct, delProduct };
   const inventoryList = React.useMemo(() => (
-            filtered.length === 0 ? <p className="blitz-admin-empty">{inventoryCategory ? `No items in "${inventoryCategory}"` : 'No items yet.'}</p> : (
+            filtered.length === 0 ? <p className="blitz-admin-empty">{inventoryCategory ? `No items in "${inventoryCategory}"` : products.length === 0 && !productsLoaded ? 'Loading stock…' : 'No items yet.'}</p> : (
               <div className="blitz-admin-list">{invGroups.map(([cat, items]) => {
                 const collapsed = !!collapsedCats[cat];
                 return (
@@ -1850,7 +1877,7 @@ const loadStockTransfers = async () => {
         })}</div>
             )
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [invGroups, collapsedCats, inventoryCategory, filtered.length]);
+  ), [invGroups, collapsedCats, inventoryCategory, filtered.length, products.length, productsLoaded]);
 
   const pid = (p) => p._id || p.id;
   const stockOf = (id) => { const p = products.find(x => pid(x) === id); return p ? (p.stock ?? null) : null; };
